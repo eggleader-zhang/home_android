@@ -101,6 +101,11 @@ class HomeApi(val transport: Transport, private val authorize: suspend () -> Str
         method: String = "PUT",
     ) = transport.mutate(path, authorize(), method, body)
 
+    suspend fun latestRelease() = parseRelease(get("mobile/releases/latest?channel=stable"))
+
+    suspend fun downloadRelease(info: AndroidRelease, file: java.io.File, progress: (Int) -> Unit) =
+        transport.downloadRelease(authorize(), info, file, progress)
+
     suspend fun account(): Account {
         val obj = get("users/me")
         val roles = obj.rows("groups").filter { it.optBoolean("is_active", true) }

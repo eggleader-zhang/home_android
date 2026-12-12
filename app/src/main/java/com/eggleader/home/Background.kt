@@ -52,6 +52,11 @@ private fun Context.openApp(inbox: Boolean) =
 fun Intent.opensInbox() = action == INBOX_ACTION
 
 open class HomeApp : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        Diagnostics.install(this)
+    }
+
     val io = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val prefs by lazy { getSharedPreferences("background", MODE_PRIVATE) }
     val optedIn by lazy { MutableStateFlow(prefs.getBoolean("notify", false)) }
@@ -96,7 +101,16 @@ open class HomeApp : Application() {
         optedIn.value = enabled
         prefs.edit().putBoolean("notify", enabled).apply()
         if (enabled) {
-            wake()
+            // Foreground opt-in can reach a LAN-only server even when Android reports no Internet.
+            io.launch {
+                try {
+                    fetchMessages(repo)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (sessions.current === repo && optedIn.value) wake()
+                }
+            }
             if (repo.push && !distributor.isNullOrBlank()) {
                 pushStatus.value = "正在注册推送"
                 prefs.edit().putString("registration", repo.generation).apply()

@@ -164,6 +164,9 @@ class Transport(input: String, base: OkHttpClient = OkHttpClient()) {
                 chain.proceed(request)
             }
             .build()
+    internal suspend fun downloadRelease(token: String, info: AndroidRelease, file: java.io.File, progress: (Int) -> Unit) =
+        fetchApk(client, origin, token, info, file, progress)
+
     val audio: OkHttpClient =
         client
             .newBuilder()

@@ -119,6 +119,7 @@ data class Prompt(
 class Workspace(val app: HomeApp, val repo: Repository, parent: CoroutineScope) {
     private val scope =
         CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext.job))
+    val updater = Updates(app, repo, scope)
     private val stack = mutableListOf<Screen>()
     val screen = MutableStateFlow(Screen())
     val feed = MutableStateFlow(Feed())
@@ -134,6 +135,7 @@ class Workspace(val app: HomeApp, val repo: Repository, parent: CoroutineScope) 
 
     init {
         load()
+        updater.check(manual = false)
         scope.launch {
             pending.value = repo.pending()
             if (pending.value != null) reconcile()

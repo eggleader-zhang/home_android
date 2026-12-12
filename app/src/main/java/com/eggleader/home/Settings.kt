@@ -59,6 +59,7 @@ fun LazyListScope.settings(
             }
         }
     }
+    item { UpdatesPanel(ws.updater) }
     if (repo.mobile) {
         item { Notifications(ws) }
         item { Title("登录设备", "撤销后该设备需要重新登录。") }

@@ -145,6 +145,7 @@ fun Failure(text: String, retry: () -> Unit) {
 @Composable
 fun Shell(ws: Workspace, mode: String, design: String, logout: () -> Unit) {
     val route by ws.screen.collectAsStateWithLifecycle()
+    UpdatePrompt(ws.updater)
     val feed by ws.feed.collectAsStateWithLifecycle()
     val dashboard by ws.home.collectAsStateWithLifecycle()
     val offline by ws.repo.offline.collectAsStateWithLifecycle()

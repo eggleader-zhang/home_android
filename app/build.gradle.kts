@@ -1,7 +1,12 @@
+import groovy.json.JsonSlurper
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+val ledger = JsonSlurper().parseText(providers.fileContents(rootProject.layout.projectDirectory.file("ci/versions.json")).asText.get()) as List<*>
+val currentRelease = ledger.last() as Map<*, *>
 
 android {
     namespace = "com.eggleader.home"
@@ -10,11 +15,17 @@ android {
         minSdk = 26
         applicationId = "com.eggleader.home"
         targetSdk = 37
-        versionCode = 2
-        versionName = "1.0.1"
+        versionCode = currentRelease["code"] as Int
+        versionName = currentRelease["version"] as String
         testInstrumentationRunner = "com.eggleader.home.HomeRunner"
     }
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
+    buildTypes {
+        debug { applicationIdSuffix = ".debug" }
+    }
     packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -48,6 +59,8 @@ dependencies {
     androidTestImplementation("com.squareup.okhttp3:okhttp-tls:4.12.0")
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
+    // API 37 removed InputManager.getInstance used by the older Espresso injector.
+    androidTestImplementation("androidx.test.espresso:espresso-core:3.8.0-alpha04")
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
 }

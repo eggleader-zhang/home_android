@@ -69,6 +69,14 @@ internal constructor(
             "tasks".takeIf { account.can("JOB_READ") },
         )
 
+    suspend fun latestRelease() = api.latestRelease().also { checkSession() }
+
+    suspend fun downloadRelease(info: com.eggleader.home.network.AndroidRelease, file: java.io.File, progress: (Int) -> Unit) {
+        checkSession()
+        api.downloadRelease(info, file, progress)
+        checkSession()
+    }
+
     suspend fun summary() = db.summary(generation)?.restore()
 
     suspend fun attention(): Snapshot<Attention> = dashboard.withLock {

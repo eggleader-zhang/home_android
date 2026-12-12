@@ -2,11 +2,12 @@ name: EGG Home Android
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  code: read
 
 jobs:
   build:
@@ -22,6 +23,14 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Check Gradle wrapper and append-only versions
+        run: |
+          echo "7a9ce74cff467ca1bf60a4fcd9f05185acceda4d0f382434d393e17864262c5d  gradle/wrapper/gradle-wrapper.jar" | sha256sum -c -
+          python3 ci/check-version.py
 
       - name: Set up JDK 25
         uses: actions/setup-java@v4
@@ -89,7 +98,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ./gradlew --no-daemon --max-workers=2 --stacktrace testDebugUnitTest lintDebug :app:assembleDebug :app:assembleDebugAndroidTest
+          ./gradlew --no-daemon --max-workers=2 --stacktrace testDebugUnitTest lintDebug :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease
           test -s app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
           mkdir -p artifacts
           apk="artifacts/home-android-debug.apk"
@@ -97,10 +106,27 @@ jobs:
           tools="$ANDROID_HOME/build-tools/36.0.0"
           "$tools/apksigner" verify --verbose --print-certs "$apk"
           "$tools/aapt" dump badging "$apk" > artifacts/manifest.txt
-          grep -q "^package: name='com.eggleader.home'" artifacts/manifest.txt
+          grep -q "^package: name='com.eggleader.home.debug'" artifacts/manifest.txt
           grep -q "^launchable-activity: name='com.eggleader.home.MainActivity'" artifacts/manifest.txt
           printf '%s\n' "$GITHUB_SHA" > artifacts/REVISION
           (cd artifacts && sha256sum home-android-debug.apk | tee SHA256SUMS)
+          mkdir -p candidate
+          cp app/build/outputs/apk/release/app-release-unsigned.apk candidate/
+          git rev-parse HEAD > candidate/REVISION
+          "$tools/aapt" dump badging candidate/app-release-unsigned.apk > candidate/manifest.txt
+          grep -q "^package: name='com.eggleader.home'" candidate/manifest.txt
+      - name: Instrumented tests on isolated API 37 and API 26 emulators
+        if: gitea.event_name == 'push'
+        timeout-minutes: 30
+        run: bash ci/run-devices.sh
+      - name: Upload release candidate for a signed tag
+        if: startsWith(gitea.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-home-android
+          path: candidate/
+          retention-days: 1
+          if-no-files-found: error
       - name: Upload verified APK
         uses: actions/upload-artifact@v4
         with:
@@ -114,7 +140,55 @@ jobs:
         with:
           name: android-reports
           path: |
+            device-results/*.tests
+            device-results/*.launch
             **/build/reports/tests/**/*
             **/build/reports/lint-results-debug.*
           if-no-files-found: warn
           retention-days: 14
+
+  release:
+    name: Verify tag, sign and publish to the private repository
+    needs: build
+    if: gitea.event_name == 'push' && startsWith(gitea.ref, 'refs/tags/v')
+    runs-on: intel-deploy
+    timeout-minutes: 30
+    permissions:
+      code: read
+      releases: write
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify release authority and compare to main
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = eggleader/home_android
+          tag="${GITHUB_REF#refs/tags/}"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git -c gpg.ssh.allowedSignersFile="$HOME/.config/home-android/allowed_signers" verify-tag "$tag"
+          test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "$tag^{commit}")"
+      - name: Receive verified candidate
+        uses: actions/download-artifact@v4
+        with:
+          name: unsigned-home-android
+          path: candidate
+      - name: Sign, boot, publish and switch catalog
+        env:
+          RELEASE_TOKEN: ${{ secrets.GITEA_TOKEN }}
+        run: python3 ci/release.py
+      - name: Store installation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: installation-reports
+          path: |
+            device-results/*.launch
+            device-results/*.previous
+            device-results/*.png
+          retention-days: 14
+          if-no-files-found: warn
