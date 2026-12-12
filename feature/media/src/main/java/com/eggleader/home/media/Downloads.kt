@@ -1,0 +1,271 @@
+package com.eggleader.home.media
+
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import com.eggleader.home.designsystem.*
+import com.eggleader.home.domain.*
+import com.eggleader.home.model.*
+import java.time.ZoneId
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
+import org.json.JSONObject
+
+@Composable
+internal fun SiteSearch(c: Cinema, p: MoviePage, refresh: Long) {
+    if (!c.site || !c.discovery) return
+    var selected by remember { mutableStateOf(emptySet<Long>()) }
+    var run by remember { mutableIntStateOf(0) }
+    Section(p.title, "点搜索后才会将片名发往所选站点。每次最多选两个。")
+    Remote(c.app, "media-discovery/sources", refresh) { data ->
+        val sources = data.rows().filter { it.optBoolean("enabled") && it.optBoolean("is_active") }
+        Stack {
+            for (s in sources) {
+                val id = s.getLong("id")
+                Toggle(s.text("name"), id in selected, selected.size < 2 || id in selected) {
+                    selected = if (it) selected + id else selected - id
+                    run = 0
+                }
+            }
+            if (sources.isEmpty()) Detail("暂无可用站点")
+            Button({ run++ }, enabled = sources.any { it.optLong("id") in selected }) {
+                Text("搜索所选站点")
+            }
+            if (run > 0)
+                key(run) {
+                    if (p.id == 0L) Detail("当前按关键词检索。请从具体作品进入站点搜索再核对下载。")
+                    for (site in sources.filter { it.optLong("id") in selected }) key(
+                        site.getLong("id")
+                    ) {
+                        var page by remember { mutableIntStateOf(1) }
+                        val url =
+                            "media-discovery/resources?site_id=${site.getLong("id")}&keyword=${query(p.title)}&media_type=${p.type}&page=$page"
+                        Section(site.text("name"))
+                        Remote(c.app, url, run) { result ->
+                            val rows = result.rows()
+                            if (rows.isEmpty()) Detail("本站没有匹配资源")
+                            rows.forEach { r ->
+                                val resource = r.optLong("resource_id")
+                                val valid = c.download && p.id > 0 && resource > 0
+                                ActionLine(
+                                    r.text("title"),
+                                    listOf(
+                                            r.text("resolution"),
+                                            bytes(r.optLong("size")),
+                                            "做种 ${r.optInt("seeders")}",
+                                        )
+                                        .filter(String::isNotBlank)
+                                        .joinToString(" · "),
+                                    if (valid) "预检" else "",
+                                    if (valid) {
+                                        {
+                                            c.open(
+                                                p.copy(
+                                                    kind = "核对下载",
+                                                    resource = resource,
+                                                    title = r.text("title"),
+                                                )
+                                            )
+                                        }
+                                    } else null,
+                                )
+                            }
+                            Pager(
+                                page,
+                                page < 100 && result.optBoolean("has_more", rows.isNotEmpty()),
+                            ) {
+                                page = it
+                            }
+                        }
+                    }
+                }
+        }
+    }
+}
+
+@Composable
+internal fun DownloadPreview(c: Cinema, p: MoviePage, refresh: Long) {
+    val candidate = p.subscription > 0
+    var target by remember(refresh) { mutableStateOf<JSONObject?>(null) }
+    val request = remember(refresh, target) { mutableStateOf<JSONObject?>(null) }
+    Stack {
+        Section(p.title, "本次只核对资源信息。确认后才会提交下载。")
+        if (!candidate)
+            Remote(c.app, "mobile/download-targets?media_type=${p.type}", refresh) { list ->
+                if (list.rows().isEmpty()) Detail("没有可用的下载目标")
+                Chips(
+                    list.rows().map { it.getLong("id") to it.text("name") },
+                    target?.optLong("id") ?: -1L,
+                ) { id ->
+                    target = list.rows().first { it.getLong("id") == id }
+                }
+            }
+        else Detail("沿用订阅目标 · 第 ${p.run} 轮")
+        Button(
+            {
+                val intent =
+                    json("resource_id" to p.resource, "tmdb_id" to p.id, "media_type" to p.type)
+                if (candidate) {
+                    intent.put("sub_id", p.subscription).put("run_id", p.run)
+                } else
+                    intent
+                        .put("target_id", target!!.getLong("id"))
+                        .put("target_version", target!!.getString("version"))
+                request.value = null
+                c.execute { request.value = c.app.write("mobile/media/download-preflight", intent) }
+            },
+            enabled = candidate || target != null,
+        ) {
+            Text("检查覆盖与剩余空间")
+        }
+        request.value?.let { r ->
+            val size = r.optLong("size")
+            val free = r.optLong("free", -1)
+            val summary =
+                listOf(
+                        r.text("target"),
+                        "实际覆盖 · " + r.strings("coverage").joinToString("、"),
+                        "需要 ${bytes(size)} · 剩余 " + if (free >= 0) bytes(free) else "未知",
+                    )
+                    .joinToString("\n")
+            SurfaceCard {
+                Text(summary)
+                for ((key, label) in
+                    listOf("outside" to "超出所选范围", "conflicts" to "已在库、正在处理或不在需求范围")) {
+                    val items = r.strings(key)
+                    if (items.isNotEmpty()) Detail("$label · " + items.joinToString("、"), true)
+                }
+                if (free < size) Detail("空间不足或无法核实，请换目标后重试", true)
+                val check = r.optJSONObject("confirmation")
+                if (!r.optBoolean("eligible") || check == null) Detail("未通过预检，请换一个资源或目标。", true)
+                else
+                    Button({
+                        c.ask("确认下载", "${p.title}\n$summary", "提交下载") {
+                            request.value = null
+                            if (check.optLong("expires") <= System.currentTimeMillis() / 1000) {
+                                c.notice("预检已过期，请重新核对")
+                                return@ask
+                            }
+                            c.submit(
+                                    if (candidate) "candidate" else "download",
+                                    p.resource,
+                                    "mobile/media/resources/${p.resource}/download",
+                                    check,
+                                )
+                                ?.let {
+                                    c.back()
+                                    c.enterDownloads(it)
+                                }
+                        }
+                    }) {
+                        Text("核对并下载")
+                    }
+            }
+        }
+    }
+}
+
+internal fun timeText(ms: Long): String {
+    val secs = ms.coerceAtLeast(0) / 1000
+    return if (secs >= 3600) "%d:%02d:%02d".format(secs / 3600, secs / 60 % 60, secs % 60)
+    else "%02d:%02d".format(secs / 60, secs % 60)
+}
+
+internal fun liveLabel(row: JSONObject, now: Long): String {
+    val sample = row.optLong("sampled")
+    if (sample <= 0) return "流程记录 · 暂无实时速度"
+    val elapsed = now - sample
+    val clock =
+        java.time.Instant.ofEpochSecond(sample)
+            .atZone(ZoneId.systemDefault())
+            .toLocalTime()
+            .withNano(0)
+    if (elapsed !in -3L..15L) return "$clock · 上次采样"
+    val speed = row.optLong("speed")
+    val eta = row.optLong("eta", -1)
+    return "$clock · ${bytes(speed)}/s" +
+        if (speed > 0 && eta > 0) " · 剩余 ${timeText(eta*1000)}" else ""
+}
+
+@Composable
+internal fun Downloads(c: Cinema, p: MoviePage, refresh: Long) {
+    var page by remember { mutableIntStateOf(1) }
+    val single = p.id > 0
+    val url =
+        "mobile/downloads/progress?" + if (single) "ids=${p.id}" else "skip=${(page-1)*30}&limit=30"
+    var now by remember { mutableLongStateOf(System.currentTimeMillis() / 1000) }
+    LaunchedEffect(Unit) {
+        while (isActive) {
+            delay(3000)
+            now = System.currentTimeMillis() / 1000
+        }
+    }
+    Remote(c.app, url, refresh, if (single) 3000L else 10000L) { list ->
+        Stack {
+            if (list.rows().isEmpty()) Detail("这里还没有可查看的下载")
+            for (r in list.rows()) {
+                val id = r.getLong("id")
+                val progress = r.optInt("progress").coerceIn(0, 100)
+                val state = r.text("status")
+                val stage = r.text("stage")
+                val label =
+                    if (
+                        progress == 100 &&
+                            state in setOf("downloading", "completed", "pending", "downloaded")
+                    )
+                        "等待整理"
+                    else stateName(state)
+                SurfaceCard(
+                    click =
+                        if (!single) {
+                            { c.enterDownloads(id) }
+                        } else null
+                ) {
+                    Section(r.text("title"), r.strings("coverage").joinToString("、"))
+                    LinearProgressIndicator(
+                        progress = { progress / 100f },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        "$progress%   $label" +
+                            if (stage.isNotEmpty() && stage != state) " · ${stateName(stage)}"
+                            else ""
+                    )
+                    Detail(liveLabel(r, now))
+                    if (single) {
+                        val flow = r.optLong("workflow_id")
+                        if (flow > 0 && c.app.can("MEDIA_DISCOVERY_READ"))
+                            OutlinedButton({ c.workflow(flow) }) { Text("查看整理与入库流程") }
+                        if (state.contains("failed"))
+                            Detail(if (flow > 0) "请检查流程失败原因，避免重复下载。" else "请检查来源和磁盘空间后重试。", true)
+                        val action = r.text("action")
+                        val verb = mapOf("pause" to "暂停", "resume" to "恢复", "retry" to "重试")[action]
+                        if (verb != null && c.download && !(action == "retry" && flow > 0))
+                            Button({
+                                c.ask("${verb}下载", r.text("title") + "\n将重新核对任务归属和状态。", verb) {
+                                    if (
+                                        c.submit(
+                                            "owned_download",
+                                            id,
+                                            "mobile/downloads/$id/actions",
+                                            json("action" to action),
+                                        ) != null
+                                    )
+                                        c.reload()
+                                }
+                            }) {
+                                Text(verb)
+                            }
+                        if (r.optLong("tmdb_id") > 0)
+                            TextButton({ c.detail(r) }) { Text("查看作品与在库版本") }
+                    }
+                }
+            }
+            if (!single) Pager(page, list.optBoolean("more")) { page = it }
+        }
+    }
+}

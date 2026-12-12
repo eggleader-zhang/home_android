@@ -1,5 +1,6 @@
 package com.eggleader.home.data
 
+import com.eggleader.home.domain.Family
 import com.eggleader.home.model.*
 import com.eggleader.home.network.HomeApi
 import java.security.MessageDigest
@@ -8,6 +9,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.json.JSONObject
 
 data class StreamState(
     val items: List<Metric>? = null,
@@ -27,18 +29,18 @@ internal constructor(
     val generation: String,
     private val db: Cache,
     layers: Layers,
-) {
+) : Family {
     @Volatile
-    var account = account
+    override var account = account
         internal set
 
     val mobile
         get() = sid.isNotEmpty()
 
-    val origin
+    override val origin
         get() = api.transport.origin
 
-    val audio
+    override val audio
         get() = api.transport.audio
 
     internal val verifying = Mutex()
@@ -49,11 +51,38 @@ internal constructor(
 
     private val operations = Operations(generation, db, ::checkSession)
     private val reads = SharedReads(scope)
-    val partition = digest("${api.transport.instance}/${account.id}/$generation")
+    override val partition = digest("${api.transport.instance}/${account.id}/$generation")
     val cards = CardStore(layers, partition, api, ::checkSession)
     val paths = api.paths
 
-    fun supports(feature: String) = api.transport.has(feature)
+    override val video
+        get() = api.features.video
+
+    override suspend fun read(route: String): JSONObject {
+        checkSession()
+        val raw = reads.run("read/$route") { api.features.read(route).toString() }
+        checkSession()
+        return JSONObject(raw)
+    }
+
+    override suspend fun write(route: String, body: JSONObject, verb: String): JSONObject {
+        checkSession()
+        return api.features.write(route, body, verb).also { checkSession() }
+    }
+
+    override suspend fun command(
+        type: String,
+        id: Long,
+        route: String,
+        body: JSONObject,
+        verb: String,
+    ): Change<JSONObject> {
+        require(type in setOf("subscription", "candidate", "download", "owned_download"))
+        val p = Pending(type, id, goal = true)
+        return operations.perform(p) { api.features.command(p.requestKey, route, body, verb) }
+    }
+
+    override fun supports(feature: String) = api.transport.has(feature)
 
     private val dashboard = Mutex()
     private val phases = RefreshPhases(scope)
@@ -271,6 +300,20 @@ internal constructor(
             if (state == "processing") throw Fault(0, "服务端仍在处理，请稍后核对")
             if (state == "failed") return@resolve "操作失败，已停止，请刷新核对"
         }
+        if (p.type in setOf("subscription", "candidate", "download", "owned_download")) {
+            val result =
+                try {
+                    api.sync.receipt(p.requestKey)
+                } catch (e: Fault) {
+                    if (e.status == 404) "check" else throw e
+                }
+            return@resolve when (result) {
+                "applied" -> "服务端已完成操作，请查看原记录"
+                "failed" -> "操作未完成，请刷新核实"
+                "processing" -> throw Fault(0, "操作正在处理")
+                else -> throw Fault(0, "未取得确定回执，请核对本人订阅和下载记录")
+            }
+        }
         when (p.type) {
             "tracking" ->
                 api.tracking(p.id).let {
@@ -300,4 +343,5 @@ internal constructor(
 }
 
 fun Tracking.scopeText() =
-    if (seasons.isEmpty()) " · 全部范围" else " · 第 ${seasons.joinToString("、")} 季"
+    if (episodes.isNotEmpty()) " · " + episodes.joinToString("、")
+    else if (seasons.isEmpty()) " · 全部范围" else " · 第 ${seasons.joinToString("、")} 季"

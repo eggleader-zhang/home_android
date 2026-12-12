@@ -9,12 +9,15 @@ import kotlin.math.roundToInt
 data class Account(val id: Long, val label: String, val permissions: Set<String>) {
     fun can(rule: String): Boolean = "*" in permissions || rule in permissions
 
-    fun maySee(page: Page): Boolean = page.permission?.let(::can) ?: true
+    fun maySee(page: Page): Boolean =
+        if (page == Page.Films) can("MEDIA_DISCOVERY_READ") || can("MEDIA_LIBRARY_READ")
+        else page.permission?.let(::can) ?: true
 }
 
 enum class Page(val label: String, val permission: String? = null) {
     Home("总览"),
     Hub("AI 中枢", "HOME_HUB_READ"),
+    Films("影视"),
     Library("追踪", "MEDIA_DISCOVERY_READ"),
     Runs("入库任务", "MEDIA_DISCOVERY_READ"),
     Downloads("下载记录", "MEDIA_DISCOVERY_READ"),
@@ -86,6 +89,7 @@ data class Tracking(
     val archived: Boolean,
     val seasons: List<Int>,
     val fingerprint: String,
+    val episodes: List<String> = emptyList(),
 )
 
 data class Entry(val id: String, val name: String)

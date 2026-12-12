@@ -37,6 +37,20 @@ private fun JSONObject.tracking(): Tracking {
         getString("expected_state").also {
             require(it.matches(Regex("[a-f0-9]{64}")))
         },
+        optJSONObject("episode_scope")
+            ?.let { scope ->
+                scope
+                    .keys()
+                    .asSequence()
+                    .flatMap { s ->
+                        val numbers = scope.getJSONArray(s)
+                        (0 until numbers.length()).asSequence().map {
+                            "S%02dE%03d".format(s.toInt(), numbers.getInt(it))
+                        }
+                    }
+                    .toList()
+            }
+            .orEmpty(),
     )
 }
 
@@ -90,6 +104,7 @@ internal fun decodeEvent(type: String?, data: JSONObject): Live? =
     }
 
 class HomeApi(val transport: Transport, private val authorize: suspend () -> String) {
+    val features = FeatureApi(transport, authorize)
     val paths = TrustedPaths(transport, authorize)
     val sync = SyncApi(transport, authorize)
 

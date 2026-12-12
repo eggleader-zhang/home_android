@@ -31,6 +31,7 @@ fun Page.icon(): ImageVector =
         Page.Runs -> Icons.Rounded.Inventory2
         Page.Downloads -> Icons.Rounded.CloudDownload
         Page.Torrents -> Icons.Rounded.SwapVert
+        Page.Films -> Icons.Rounded.Movie
         Page.Library -> Icons.Rounded.Subscriptions
         Page.Music -> Icons.Rounded.Headphones
         Page.Sites -> Icons.Rounded.Language
@@ -185,7 +186,10 @@ fun Shell(ws: Workspace, mode: String, design: String, logout: () -> Unit) {
     val writing by ws.writing.collectAsStateWithLifecycle()
     val player by ws.app.player.state.collectAsStateWithLifecycle()
     val tabs =
-        listOf(Page.Home, Page.Hub, Page.Library, Page.Music, Page.Settings).filter(ws.repo::maySee)
+        (if (ws.repo.supports("media"))
+                listOf(Page.Home, Page.Films, Page.Music, Page.Hub, Page.Settings)
+            else listOf(Page.Home, Page.Hub, Page.Library, Page.Music, Page.Settings))
+            .filter(ws.repo::maySee)
     val page = route.page
     val canWrite = !writing && feed.error.isBlank() && !feed.busy
     BackHandler(enabled = page != Page.Home) { ws.back() }
@@ -244,6 +248,7 @@ fun Shell(ws: Workspace, mode: String, design: String, logout: () -> Unit) {
                     IconButton(ws::back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回") }
                     Text(
                         when {
+                            page == Page.Films -> ws.cinema.current?.kind ?: page.label
                             route.id != null && page == Page.Library -> "追踪详情"
                             route.id != null && page == Page.Runs -> "入库详情"
                             else -> page.label
@@ -289,7 +294,10 @@ fun Shell(ws: Workspace, mode: String, design: String, logout: () -> Unit) {
                     tabs.forEach { tab ->
                         NavigationBarItem(
                             selected = page == tab,
-                            onClick = { ws.go(tab) },
+                            onClick = {
+                                if (page == Page.Films && tab == page) ws.cinema.home()
+                                ws.go(tab)
+                            },
                             label = { Text(tab.label) },
                             icon = { Icon(tab.icon(), null) },
                             colors =
@@ -308,56 +316,70 @@ fun Shell(ws: Workspace, mode: String, design: String, logout: () -> Unit) {
             Modifier.fillMaxSize().padding(insets).imePadding(),
             contentAlignment = Alignment.TopCenter,
         ) {
-            key(route.copy(query = "")) {
-                PullToRefreshBox(
-                    isRefreshing = false,
-                    onRefresh = { if (page == Page.Hub) ws.repo.reconnect() else ws.load() },
-                    modifier = Modifier.widthIn(max = 920.dp).fillMaxSize(),
-                ) {
-                    LazyColumn(
-                        Modifier.fillMaxSize(),
-                        contentPadding =
-                            PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 32.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+            if (page == Page.Films)
+                Column(Modifier.widthIn(max = 920.dp).fillMaxSize().padding(horizontal = 16.dp)) {
+                    if (pending != null) OutlinedButton(ws::reconcile) { Text("有未确认的操作 · 核对状态") }
+                    com.eggleader.home.media.CinemaScreen(ws.cinema)
+                }
+            else
+                key(route.copy(query = "")) {
+                    PullToRefreshBox(
+                        isRefreshing = false,
+                        onRefresh = { if (page == Page.Hub) ws.repo.reconnect() else ws.load() },
+                        modifier = Modifier.widthIn(max = 920.dp).fillMaxSize(),
                     ) {
-                        if (offline)
-                            item { Caption("上次身份检查未连接，部分数据可能过期", accent = palette.tertiary) }
-                        if (writing) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-                        pending?.let { request ->
-                            item {
-                                Panel {
-                                    Text(
-                                        "操作结果待核对",
-                                        fontWeight = FontWeight.Bold,
-                                        color = palette.tertiary,
-                                    )
-                                    Caption("${stamp(request.since)} 的操作可能已生效。核对只读取服务器状态。")
-                                    OutlinedButton(ws::reconcile, enabled = !writing) {
-                                        Text("核对状态")
+                        LazyColumn(
+                            Modifier.fillMaxSize(),
+                            contentPadding =
+                                PaddingValues(
+                                    start = 16.dp,
+                                    end = 16.dp,
+                                    top = 10.dp,
+                                    bottom = 32.dp,
+                                ),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            if (offline)
+                                item { Caption("上次身份检查未连接，部分数据可能过期", accent = palette.tertiary) }
+                            if (writing) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                            pending?.let { request ->
+                                item {
+                                    Panel {
+                                        Text(
+                                            "操作结果待核对",
+                                            fontWeight = FontWeight.Bold,
+                                            color = palette.tertiary,
+                                        )
+                                        Caption("${stamp(request.since)} 的操作可能已生效。核对只读取服务器状态。")
+                                        OutlinedButton(ws::reconcile, enabled = !writing) {
+                                            Text("核对状态")
+                                        }
                                     }
                                 }
                             }
-                        }
-                        if (page != Page.Home && feed.error.isNotBlank())
-                            item { Failure(feed.error) { ws.load() } }
-                        when (page) {
-                            Page.Home -> overview(ws, dashboard, cards, wide, player)
-                            Page.Hub -> item { HubContent(ws, writing) }
-                            Page.Settings -> settings(ws, feed, mode, design, canWrite, logout)
-                            Page.Music -> music(ws, route, feed, player)
-                            else -> records(ws, route, feed, canWrite)
-                        }
-                        if (page != Page.Home && feed.busy)
-                            item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-                        if (feed.more && !feed.busy)
-                            item {
-                                OutlinedButton({ ws.load(more = true) }, Modifier.fillMaxWidth()) {
-                                    Text("加载更多")
-                                }
+                            if (page != Page.Home && feed.error.isNotBlank())
+                                item { Failure(feed.error) { ws.load() } }
+                            when (page) {
+                                Page.Home -> overview(ws, dashboard, cards, wide, player)
+                                Page.Hub -> item { HubContent(ws, writing) }
+                                Page.Settings -> settings(ws, feed, mode, design, canWrite, logout)
+                                Page.Music -> music(ws, route, feed, player)
+                                else -> records(ws, route, feed, canWrite)
                             }
+                            if (page != Page.Home && feed.busy)
+                                item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                            if (feed.more && !feed.busy)
+                                item {
+                                    OutlinedButton(
+                                        { ws.load(more = true) },
+                                        Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text("加载更多")
+                                    }
+                                }
+                        }
                     }
                 }
-            }
         }
     }
 }

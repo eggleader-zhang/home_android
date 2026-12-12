@@ -68,6 +68,7 @@ open class HomeApp : Application() {
     val sessions by lazy {
         Sessions(this, ::transport) {
             val registration = prefs.getString("registration", null)
+            com.eggleader.home.designsystem.ArtCache.clear(this)
             prefs.edit().clear().apply()
             optedIn.value = false
             pushStatus.value = ""

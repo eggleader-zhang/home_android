@@ -112,6 +112,21 @@ data class Prompt(
 class Workspace(val app: HomeApp, val repo: Repository, parent: CoroutineScope) {
     private val scope =
         CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext.job))
+    val cinema =
+        com.eggleader.home.media.Cinema(
+            repo,
+            scope,
+            { feedback.value = it },
+            {
+                scope.launch {
+                    pending.value = repo.pending()
+                    reconcile()
+                }
+            },
+            { if (app.player.state.value.playing) app.player.toggle() },
+            { navigate(Screen(Page.Library, id = it)) },
+            { navigate(Screen(Page.Runs, id = it)) },
+        )
     val updater = Updates(app, repo, scope)
     private val stack = mutableListOf<Screen>()
     val screen = MutableStateFlow(Screen())
@@ -167,6 +182,10 @@ class Workspace(val app: HomeApp, val repo: Repository, parent: CoroutineScope) 
     }
 
     fun back() {
+        if (screen.value.page == Page.Films && cinema.current != null) {
+            cinema.back()
+            return
+        }
         screen.value = stack.removeLastOrNull() ?: Screen()
         feed.value = Feed()
         dialog.value = null
@@ -179,6 +198,10 @@ class Workspace(val app: HomeApp, val repo: Repository, parent: CoroutineScope) 
         val ticket = ++revision
         job?.cancel()
         if (!repo.maySee(target.page) || !current) return
+        if (target.page == Page.Films) {
+            cinema.reload()
+            return
+        }
         if (target.page == Page.Home) {
             job = scope.launch { overview.refresh { ticket == revision && current } }
             return
@@ -284,6 +307,20 @@ class Workspace(val app: HomeApp, val repo: Repository, parent: CoroutineScope) 
                 }
             }
         val page = message.target ?: return
+        if (
+            repo.supports("media") &&
+                repo.maySee(Page.Films) &&
+                repo.can("MEDIA_DISCOVERY_READ") &&
+                page in setOf(Page.Library, Page.Downloads)
+        ) {
+            cinema.home()
+            if (page == Page.Downloads) cinema.enterDownloads(message.targetId ?: 0)
+            else if (message.targetId != null)
+                cinema.openSubscription(requireNotNull(message.targetId))
+            else cinema.tab = "追踪"
+            navigate(Screen(Page.Films))
+            return
+        }
         if (repo.maySee(page))
             navigate(
                 Screen(page, message.targetId.takeIf { page in setOf(Page.Runs, Page.Library) })

@@ -52,6 +52,10 @@ class OverviewState(private val ws: Workspace, private val scope: CoroutineScope
             if (listOf(Page.Runs, Page.Downloads, Page.Torrents, Page.Sites).any(repo::maySee))
                 put("shortcuts", "快捷操作")
             repo.sections.forEach { put(it, sectionName(it)) }
+            if (repo.supports("media") && repo.maySee(Page.Films)) {
+                if (repo.can("MEDIA_LIBRARY_READ")) put("recent", "最近入库")
+                if (repo.can("SERVER_READ") && repo.supports("video")) put("continue", "继续观看")
+            }
             if (repo.maySee(Page.Music)) put("music", "正在播放")
         }
 

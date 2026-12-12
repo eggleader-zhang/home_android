@@ -139,6 +139,15 @@ fun LazyListScope.overview(
                     when (card.id) {
                         "attention" -> AttentionCard(ws, state, card.compact)
                         "shortcuts" -> Shortcuts(ws, card.compact)
+                        "continue",
+                        "recent" ->
+                            com.eggleader.home.media.MovieStrip(
+                                ws.cinema,
+                                card.id == "continue",
+                                state.snapshot ?: 0,
+                            ) {
+                                ws.go(Page.Films)
+                            }
                         "music" ->
                             Line(
                                 now.title,

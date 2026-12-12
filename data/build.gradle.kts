@@ -23,6 +23,7 @@ dependencies {
     testImplementation("org.json:json:20260814")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
     implementation(project(":core:model"))
+    implementation(project(":domain"))
     implementation(project(":core:network"))
     implementation("androidx.room3:room3-runtime:3.0.2")
     ksp("androidx.room3:room3-compiler:3.0.2")

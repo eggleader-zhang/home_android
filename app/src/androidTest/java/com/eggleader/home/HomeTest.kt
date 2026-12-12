@@ -73,6 +73,11 @@ class HomeTest {
     @Volatile private var enabled = true
     @Volatile private var nickname = "小麦"
     @Volatile private var layouts = false
+    @Volatile private var films = false
+    private val videoReads = AtomicInteger()
+    private val siteSearches = AtomicInteger()
+    @Volatile private var sentScope = ""
+    @Volatile private var reported = ""
     private val saves = AtomicInteger()
     @Volatile private var savedLayout: String? = null
     @Volatile private var member = false
@@ -115,7 +120,7 @@ class HomeTest {
                     val path = request.requestUrl!!.encodedPath.removePrefix("/api/v1/")
                     if (path == "mobile/capabilities")
                         return ok(
-                            """{"version":1,"unified_push":false,"features":{"layout":${if(layouts)1 else 0}}}"""
+                            """{"version":1,"unified_push":false,"features":{"media":${if(films)1 else 0},"video":${if(films)1 else 0},"calendar":${if(films)1 else 0},"layout":${if(layouts)1 else 0}}}"""
                         )
                     if (path == "mobile/sessions" && request.method == "POST") {
                         return if ("second_factor=123456" in request.body.readUtf8()) token(true)
@@ -139,6 +144,70 @@ class HomeTest {
                     if (denied || request.getHeader("Authorization") != "Bearer fixture")
                         return MockResponse().setResponseCode(401)
                     return when (path) {
+                        "media-discovery/browse" ->
+                            if (request.requestUrl?.queryParameter("media_type") == "tv")
+                                ok(
+                                    """{"items":[{"media_type":"tv","tmdb_id":100,"title":"深海观测"}]}"""
+                                )
+                            else
+                                ok(
+                                    """{"items":[{"media_type":"movie","tmdb_id":200,"title":"测试短片"}]}"""
+                                )
+                        "media-discovery/media/tv/100" ->
+                            ok("""{"title":"深海观测","seasons":[{"season_number":1}]}""")
+                        "media-discovery/media/movie/200" ->
+                            ok("""{"title":"测试短片","in_library":true}""")
+                        "media-discovery/sources" ->
+                            ok("""[{"id":1,"name":"示例来源","enabled":true,"is_active":true}]""")
+                        "media-discovery/resources" -> {
+                            siteSearches.incrementAndGet()
+                            ok("""{"items":[]}""")
+                        }
+                        "mobile/download-targets" -> ok("""{"items":[],"automatic":false}""")
+                        "mobile/media/tv/100/seasons/1" ->
+                            ok(
+                                """{"episodes":[{"episode_number":3,"key":"S01E003","status":"missing"},{"episode_number":5,"key":"S01E005","status":"missing"}]}"""
+                            )
+                        "mobile/media/subscriptions" ->
+                            if (request.method == "POST") {
+                                sentScope =
+                                    org.json
+                                        .JSONObject(request.body.readUtf8())
+                                        .getJSONObject("rules")
+                                        .getJSONObject("episode_scope")
+                                        .toString()
+                                if (request.getHeader("Idempotency-Key").isNullOrBlank())
+                                    MockResponse().setResponseCode(422)
+                                else ok("""{"state":"applied","resource_id":7}""")
+                            } else ok("""{"items":[]}""")
+                        "mobile/media/subscriptions/7" ->
+                            ok(
+                                """{"id":7,"title":"深海观测","media_type":"tv","tmdb_id":100,"episode_scope":{"1":[3,5]}}"""
+                            )
+                        "mobile/playback/options" ->
+                            ok(
+                                """{"items":[{"title":"测试短片","entry_id":91,"video":"h264","audio":"aac","provider":"Plex","server":"测试库","version":"${"b".repeat(64)}","mime":"video/mp4","size":3912,"duration":2000}]}"""
+                            )
+                        "mobile/playback/sessions" ->
+                            ok(
+                                """{"id":"${"d".repeat(48)}","stream_path":"/api/v1/mobile/playback/${"d".repeat(48)}/stream","position":0,"revision":0}"""
+                            )
+                        "mobile/playback/${"d".repeat(48)}/stream" -> {
+                            videoReads.incrementAndGet()
+                            val bytes =
+                                InstrumentationRegistry.getInstrumentation()
+                                    .context
+                                    .assets
+                                    .open("fixture.mp4")
+                                    .use { it.readBytes() }
+                            MockResponse()
+                                .setHeader("Content-Type", "video/mp4")
+                                .setBody(Buffer().write(bytes))
+                        }
+                        "mobile/playback/progress/${"d".repeat(48)}" -> {
+                            reported = request.body.readUtf8()
+                            ok("""{"revision":1,"position":2000,"completed":true}""")
+                        }
                         "mobile/layout" -> {
                             if (request.method == "GET") {
                                 val rev = if (saves.get() > 0) 2 else 1
@@ -303,6 +372,49 @@ class HomeTest {
         runBlocking { home.sessions.logout() }
         home.client.dispatcher.cancelAll()
         server.shutdown()
+    }
+
+    private fun scrollTap(value: String) {
+        ui.waitUntil(12000) { ui.onAllNodesWithText(value).fetchSemanticsNodes().isNotEmpty() }
+        ui.onAllNodesWithText(value).onFirst().performScrollTo().performClick()
+    }
+
+    @Test
+    fun episodeConfirmationUsesOnlyChosenEpisodes() {
+        films = true
+        signIn()
+        tap("影视")
+        tap("剧集")
+        scrollTap("深海观测")
+        scrollTap("设置订阅")
+        scrollTap("逐集选择")
+        scrollTap("第 1 季")
+        scrollTap("第 3 集 · 缺集")
+        scrollTap("第 5 集 · 缺集")
+        scrollTap("核对并保存")
+        assertEquals("", sentScope)
+        tap("确认保存")
+        waitFor("查看与调整追踪状态")
+        assertEquals("""{"1":[3,5]}""", sentScope)
+        assertEquals(0, siteSearches.get())
+    }
+
+    @Test
+    fun playOriginalAndReportEnd() {
+        films = true
+        signIn()
+        tap("影视")
+        scrollTap("测试短片")
+        scrollTap("播放版本")
+        scrollTap("播放")
+        ui.waitUntil(12000) {
+            videoReads.get() > 0 || ui.onAllNodesWithText("继续播放").fetchSemanticsNodes().isNotEmpty()
+        }
+        if (videoReads.get() == 0) tap("继续播放")
+        waitFor("重新观看")
+        ui.waitUntil(10000) { reported.contains("\"completed\":true") }
+        assertTrue(videoReads.get() > 0)
+        ui.onNodeWithContentDescription("关闭播放").performClick()
     }
 
     @Test
