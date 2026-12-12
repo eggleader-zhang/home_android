@@ -152,7 +152,11 @@ def main():
     state = base / "issued.json"
     with (base / "publication.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        old = json.loads(state.read_text()) if state.exists() else {"ledger":ledger[:2]}
+        # Codes 1 and 2 were debug-only. Code 3 stopped at tag verification
+        # in run 765 and must never be reissued under a different commit.
+        old = json.loads(state.read_text()) if state.exists() else {"ledger":[
+            {"code":1,"version":"1.0.0"},{"code":2,"version":"1.0.1"},{"code":3,"version":"1.1.0"}
+        ]}
         require(ledger[:len(old["ledger"])] == old["ledger"], "Version rollback or reused code")
         require(len(ledger) == len(old["ledger"])+1 or
                 (old["ledger"] == ledger and old.get("revision") == commit), "Wrong release order")
