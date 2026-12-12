@@ -13,136 +13,15 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.*
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.eggleader.home.data.*
+import com.eggleader.home.designsystem.*
 import com.eggleader.home.model.*
-
-fun Page.icon(): ImageVector =
-    when (this) {
-        Page.Home -> Icons.Rounded.Dashboard
-        Page.Hub -> Icons.Rounded.Hub
-        Page.Runs -> Icons.Rounded.Inventory2
-        Page.Downloads -> Icons.Rounded.CloudDownload
-        Page.Torrents -> Icons.Rounded.SwapVert
-        Page.Films -> Icons.Rounded.Movie
-        Page.Library -> Icons.Rounded.Subscriptions
-        Page.Music -> Icons.Rounded.Headphones
-        Page.Sites -> Icons.Rounded.Language
-        Page.Settings -> Icons.Rounded.Person
-        Page.Inbox -> Icons.Rounded.NotificationsNone
-        Page.Members -> Icons.Rounded.Group
-    }
-
-@Composable
-fun Caption(text: String, modifier: Modifier = Modifier, accent: Color = palette.onSurfaceVariant) {
-    if (text.isNotBlank())
-        Text(
-            text,
-            modifier,
-            color = accent,
-            style = MaterialTheme.typography.bodyMedium,
-            lineHeight = 21.sp,
-        )
-}
-
-@Composable
-fun Title(text: String, sub: String = "") {
-    Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(text, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-        Caption(sub)
-    }
-}
-
-@Composable
-fun Tag(text: String, color: Color = palette.primary) {
-    Text(
-        text,
-        Modifier.clip(RoundedCornerShape(8.dp))
-            .background(color.copy(alpha = .11f))
-            .padding(horizontal = 9.dp, vertical = 5.dp),
-        color = color,
-        style = MaterialTheme.typography.labelMedium,
-        fontWeight = FontWeight.SemiBold,
-        maxLines = 2,
-        overflow = TextOverflow.Ellipsis,
-    )
-}
-
-@Composable
-fun Panel(
-    modifier: Modifier = Modifier,
-    onTap: (() -> Unit)? = null,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    val shape = MaterialTheme.shapes.large
-    Column(
-        modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(palette.surface)
-            .border(1.dp, palette.outlineVariant, shape)
-            .then(if (onTap == null) Modifier else Modifier.clickable(onClick = onTap))
-            .padding(17.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        content = content,
-    )
-}
-
-@Composable
-fun Line(
-    title: String,
-    note: String = "",
-    icon: ImageVector? = null,
-    status: String = "",
-    tap: (() -> Unit)? = null,
-) {
-    Panel(onTap = tap) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            if (icon != null) Icon(icon, null, tint = palette.primary)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    title.ifBlank { "未命名" },
-                    fontWeight = FontWeight.SemiBold,
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                Caption(note)
-            }
-            if (status.isNotBlank()) Box(Modifier.widthIn(max = 106.dp)) { Tag(status) }
-            if (tap != null)
-                Icon(
-                    Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                    null,
-                    Modifier.size(18.dp),
-                    tint = palette.onSurfaceVariant,
-                )
-        }
-    }
-}
-
-@Composable
-fun Blank(text: String = "暂无记录") {
-    Box(Modifier.fillMaxWidth().padding(vertical = 30.dp), contentAlignment = Alignment.Center) {
-        Caption(text)
-    }
-}
-
-@Composable
-fun Failure(text: String, retry: () -> Unit) {
-    Panel {
-        Caption(text, accent = palette.error)
-        OutlinedButton(retry) { Text("重新加载") }
-    }
-}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -261,7 +140,7 @@ fun Shell(ws: Workspace, mode: String, design: String, logout: () -> Unit) {
                 if (page != Page.Home) Spacer(Modifier.weight(1f))
                 if (page != Page.Inbox && ws.repo.mobile)
                     IconButton({ ws.go(Page.Inbox) }) { Icon(Page.Inbox.icon(), "收件箱") }
-                IconButton({ if (page == Page.Hub) ws.repo.reconnect() else ws.load() }) {
+                IconButton({ if (page == Page.Hub) ws.refreshStreams() else ws.load() }) {
                     Icon(Icons.Rounded.Refresh, "刷新")
                 }
             }
@@ -331,7 +210,7 @@ fun Shell(ws: Workspace, mode: String, design: String, logout: () -> Unit) {
                 key(route.copy(query = "")) {
                     PullToRefreshBox(
                         isRefreshing = false,
-                        onRefresh = { if (page == Page.Hub) ws.repo.reconnect() else ws.load() },
+                        onRefresh = { if (page == Page.Hub) ws.refreshStreams() else ws.load() },
                         modifier = Modifier.widthIn(max = 920.dp).fillMaxSize(),
                     ) {
                         LazyColumn(
@@ -418,19 +297,32 @@ private fun HubContent(ws: Workspace, writing: Boolean) {
         val devices by ws.repo.devices.collectAsStateWithLifecycle()
         val usage by ws.repo.usage.collectAsStateWithLifecycle()
         val phase by ws.repo.currentPhase.collectAsStateWithLifecycle()
-        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Title("开发机", devices.note)
-            devices.items?.let { Panel { if (it.isEmpty()) Caption("暂无设备") else Metrics(it) } }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) { Title("订阅额度", usage.note) }
-                if (ws.repo.account.can("HOME_HUB_CONTROL"))
-                    OutlinedButton(ws::refreshHub, enabled = !writing) { Text("请求更新") }
+        if (ws.repo.supports("insights")) {
+            com.eggleader.home.insights.InsightsScreen(
+                ws.insights,
+                usage,
+                devices,
+                usage.live,
+                if (ws.insights.tab == "开发机") "开发机 · " + devices.note
+                else "额度 · " + usage.note + "　设备 · " + devices.note,
+                if (phase.id.isNotBlank()) "本次更新 · " + friendlyState(phase.state) else "",
+                writing,
+                ws::refreshHub,
+            )
+        } else
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Title("开发机", devices.note)
+                devices.items?.let { Panel { if (it.isEmpty()) Caption("暂无设备") else Metrics(it) } }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) { Title("订阅额度", usage.note) }
+                    if (ws.repo.account.can("HOME_HUB_CONTROL"))
+                        OutlinedButton(ws::refreshHub, enabled = !writing) { Text("请求更新") }
+                }
+                if (phase.id.isNotBlank()) Caption("本次更新 · ${friendlyState(phase.state)}")
+                usage.items?.let {
+                    if (it.isEmpty()) Blank("暂无 AI 订阅")
+                    else it.forEach { m -> Panel { Metrics(listOf(m)) } }
+                }
             }
-            if (phase.id.isNotBlank()) Caption("本次更新 · ${friendlyState(phase.state)}")
-            usage.items?.let {
-                if (it.isEmpty()) Blank("暂无 AI 订阅")
-                else it.forEach { m -> Panel { Metrics(listOf(m)) } }
-            }
-        }
     }
 }

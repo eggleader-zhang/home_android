@@ -25,10 +25,13 @@ internal constructor(
             "mobile/music/",
             "music/servers",
             "mobile/ai/",
+            "mobile/reports",
+            "mobile/report-settings",
+            "home-hub/usage/overview",
         )
     private val mutations =
         Regex(
-            "mobile/(playback/(sessions|history(/[a-f0-9]{64})?|progress/[a-f0-9]{48})|media/(download-preflight|subscriptions/[0-9]+/reminders)|music/[A-Za-z0-9_/-]+|ai/[A-Za-z0-9_/-]+)"
+            "mobile/(playback/(sessions|history(/[a-f0-9]{64})?|progress/[a-f0-9]{48})|media/(download-preflight|subscriptions/[0-9]+/reminders)|music/[A-Za-z0-9_/-]+|report-settings)"
         )
     private val commands =
         Regex(
@@ -50,6 +53,7 @@ internal constructor(
 
     suspend fun write(path: String, body: JSONObject, verb: String): JSONObject {
         require(mutations.matches(path) && verb in setOf("PUT", "POST", "DELETE", "PATCH"))
+        if (path == "mobile/report-settings") require(verb == "PUT")
         val playlist = path.matches(Regex("mobile/music/playlists/[a-f0-9]{32}"))
         require(verb != "PATCH" || playlist)
         val revision = if (playlist) body.getLong("revision") else null

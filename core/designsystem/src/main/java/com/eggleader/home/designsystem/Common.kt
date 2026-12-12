@@ -148,6 +148,7 @@ fun Remote(
     period: Long = 0,
     emptyIfUnavailable: Boolean = false,
     fetch: (suspend () -> JSONObject)? = null,
+    clearOnError: Boolean = false,
     content: @Composable (JSONObject) -> Unit,
 ) {
     val owner = LocalLifecycleOwner.current
@@ -167,7 +168,8 @@ fun Remote(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    if (e is Fault && e.status in setOf(401, 403, 404, 410)) value = null
+                    if (clearOnError || (e is Fault && e.status in setOf(401, 403, 404, 410)))
+                        value = null
                     error = e.friendly()
                 } finally {
                     busy = false

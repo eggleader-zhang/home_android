@@ -44,6 +44,11 @@ class HomeModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { auth.restore() }
     }
 
+    fun cancelChallenge() {
+        second.value = false
+        formError.value = ""
+    }
+
     fun login(origin: String, user: String, password: String, factor: String) {
         if (signingIn.value) return
         signingIn.value = true
@@ -131,6 +136,19 @@ class Workspace(val app: HomeApp, val repo: Repository, parent: CoroutineScope) 
             { navigate(Screen(Page.Runs, id = it)) },
         )
     val studio = com.eggleader.home.music.Studio(repo, app.player, scope) { feedback.value = it }
+    val insights =
+        com.eggleader.home.insights.Insights(
+            repo,
+            { feedback.value = it },
+            { navigate(Screen(Page.Runs, id = it)) },
+            {
+                if (repo.supports("media")) {
+                    cinema.home()
+                    cinema.openSubscription(it)
+                    navigate(Screen(Page.Films))
+                } else navigate(Screen(Page.Library, id = it))
+            },
+        )
     val updater = Updates(app, repo, scope)
     private val stack = mutableListOf<Screen>()
     val screen = MutableStateFlow(Screen())
@@ -153,6 +171,11 @@ class Workspace(val app: HomeApp, val repo: Repository, parent: CoroutineScope) 
             pending.value = repo.pending()
             if (pending.value != null) reconcile()
         }
+    }
+
+    fun refreshStreams() {
+        insights.refresh()
+        repo.reconnect()
     }
 
     fun close() {
@@ -319,6 +342,14 @@ class Workspace(val app: HomeApp, val repo: Repository, parent: CoroutineScope) 
                 }
             }
         val page = message.target ?: return
+        if (page == Page.Hub && repo.supports("insights"))
+            insights.tab =
+                when (message.category) {
+                    "mobile_daily" -> "日报"
+                    "mobile_forecast" -> "用量趋势"
+                    "vibe_waiting_timeout" -> "开发机"
+                    else -> "概况"
+                }
         if (
             repo.supports("media") &&
                 repo.maySee(Page.Films) &&

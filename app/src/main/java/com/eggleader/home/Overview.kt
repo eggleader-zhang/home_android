@@ -21,6 +21,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.eggleader.home.dashboard.*
+import com.eggleader.home.designsystem.*
 import com.eggleader.home.model.*
 
 @Composable
@@ -249,6 +250,7 @@ private fun AttentionCard(ws: Workspace, state: Dashboard, compact: Boolean) {
 
 @Composable
 private fun Shortcuts(ws: Workspace, compact: Boolean) {
+    com.eggleader.home.insights.AskShortcut(ws.insights) { ws.go(Page.Hub) }
     val quick = listOf(Page.Runs, Page.Downloads, Page.Torrents, Page.Sites).filter(ws.repo::maySee)
     if (quick.isNotEmpty())
         Column {

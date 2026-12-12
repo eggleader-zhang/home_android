@@ -79,6 +79,11 @@ class HomeTest {
     private val tracks = AtomicInteger()
     @Volatile private var enabled = true
     @Volatile private var nickname = "小麦"
+    @Volatile private var insights = false
+    private val questions = AtomicInteger()
+    @Volatile
+    private var options =
+        """{"timezone":"Asia/Shanghai","daily":false,"quota":true,"forecast":false,"hour":8,"minute":30,"auth":true,"waiting":true,"quiet_start":22,"quiet_end":7}"""
     @Volatile private var layouts = false
     @Volatile private var films = false
     @Volatile private var sound = false
@@ -138,7 +143,7 @@ class HomeTest {
                     val path = request.requestUrl!!.encodedPath.removePrefix("/api/v1/")
                     if (path == "mobile/capabilities")
                         return ok(
-                            """{"version":1,"unified_push":false,"instance_id":"${digest(signer.public.encoded)}","route_key":"${encoded(signer.public.encoded)}","features":{"music":${if(sound)1 else 0},"offline_music":${if(sound)1 else 0},"media":${if(films)1 else 0},"video":${if(films)1 else 0},"calendar":${if(films)1 else 0},"layout":${if(layouts)1 else 0}}}"""
+                            """{"version":1,"unified_push":false,"instance_id":"${digest(signer.public.encoded)}","route_key":"${encoded(signer.public.encoded)}","features":{"reports":${if(insights)1 else 0},"insights":${if(insights)1 else 0},"music":${if(sound)1 else 0},"offline_music":${if(sound)1 else 0},"media":${if(films)1 else 0},"video":${if(films)1 else 0},"calendar":${if(films)1 else 0},"layout":${if(layouts)1 else 0}}}"""
                         )
                     if (path == "mobile/sessions" && request.method == "POST") {
                         return if ("second_factor=123456" in request.body.readUtf8()) token(true)
@@ -202,6 +207,8 @@ class HomeTest {
                             ok(
                                 """{"id":7,"title":"深海观测","media_type":"tv","tmdb_id":100,"episode_scope":{"1":[3,5]}}"""
                             )
+                        "mobile/playback/history",
+                        "media-library/items" -> ok("""{"items":[]}""")
                         "mobile/playback/options" ->
                             ok(
                                 """{"items":[{"title":"测试短片","entry_id":91,"video":"h264","audio":"aac","provider":"Plex","server":"测试库","version":"${"b".repeat(64)}","mime":"video/mp4","size":3912,"duration":2000}]}"""
@@ -285,6 +292,44 @@ class HomeTest {
                             ok(
                                 """{"id":1,"title":"入库样本","status":"failed","remediation":{"summary":"请核对目录"}}"""
                             )
+                        "home-hub/usage/overview" ->
+                            ok(
+                                """{"snapshot":{"subscriptions":[{"accountId":"a","providerId":"示例服务","lastUpdatedAt":1797057000,"name":"家庭用量","status":"ok","limits":[{"label":"日窗口","percentRemainingBp":4000,"resetAt":1797101000,"status":"ok"}]}]}}"""
+                            )
+                        "mobile/ai/usage" ->
+                            if (request.requestUrl!!.queryParameter("grain") == "sample")
+                                ok(
+                                    """{"items":[{"at":1797057000,"status":"ok","values":[{"window":"日窗口","used":120,"unit":"requests","status":"ok"}]}]}"""
+                                )
+                            else
+                                ok(
+                                    """{"enabled":true,"items":[{"account":"a","name":"家庭用量","provider":"示例服务","window":"日窗口","status":"ok","at":1797057000,"used":120,"limit":200,"unit":"requests","remaining":80,"coverage":0.75,"seconds":10800,"amount":120,"comparable":true,"estimate":{"seconds":7200,"samples":4,"per_hour":40,"enough":false},"buckets":[{"label":"08:00","start":1797042600,"end":1797046200,"amount":0,"coverage":0},{"label":"09:00","start":1797046200,"end":1797049800,"amount":30,"coverage":1},{"label":"10:00","start":1797049800,"end":1797053400,"amount":40,"coverage":1},{"label":"11:00","start":1797053400,"end":1797057000,"amount":50,"coverage":1}]}]}"""
+                                )
+                        "mobile/ai/devices" ->
+                            ok(
+                                """{"generated":1797057000,"items":[{"id":"d","name":"书房开发机","state":"waiting_input","at":1797057000,"tasks":[{"state":"waiting_input","since":1797056280,"duration":720}]}]}"""
+                            )
+                        "mobile/ai/timeline" ->
+                            ok(
+                                """{"busy":300,"unknown":120,"items":[{"agent":"abc123","state":"waiting_input","start":1797056280,"end":1797057000},{"agent":"abc123","state":"running","start":1797055980,"end":1797056280}]}"""
+                            )
+                        "mobile/ai/assistant" -> {
+                            questions.incrementAndGet()
+                            if (
+                                request.method == "GET" &&
+                                    request.requestUrl!!.queryParameter("intent") == "waiting" &&
+                                    request.requestUrl!!.queryParameter("q") == null
+                            )
+                                ok(
+                                    """{"source":"开发机最新上报","at":1797057000,"items":[{"device":"书房开发机","device_id":"d","duration":720}]}"""
+                                )
+                            else MockResponse().setResponseCode(400)
+                        }
+                        "mobile/report-settings" -> {
+                            if (request.method == "PUT") options = request.body.readUtf8()
+                            ok(options)
+                        }
+                        "mobile/reports" -> ok("""{"items":[]}""")
                         "home-hub/stream/devices" -> {
                             streams.incrementAndGet()
                             event(
@@ -451,6 +496,47 @@ class HomeTest {
     private fun scrollTap(value: String) {
         ui.waitUntil(12000) { ui.onAllNodesWithText(value).fetchSemanticsNodes().isNotEmpty() }
         ui.onAllNodesWithText(value).onFirst().performScrollTo().performClick()
+    }
+
+    @Test
+    fun hubTrendsSamplesAndTimeline() {
+        insights = true
+        signIn()
+        tap("AI 中枢")
+        waitFor("剩余 40.0%")
+        scrollTap("用量趋势")
+        waitFor("已观测消耗")
+        waitFor("预计还可用 2 小时")
+        scrollTap("11:00")
+        waitFor("已用 120 次")
+        scrollTap("近 7 天")
+        scrollTap("开发机")
+        scrollTap("书房开发机")
+        waitFor("忙碌 5 分钟")
+        waitFor("状态未知 2 分钟")
+    }
+
+    @Test
+    fun readOnlyQuestionsAndReportChoices() {
+        insights = true
+        signIn()
+        tap("AI 中枢")
+        scrollTap("问一问")
+        ui.onAllNodes(hasSetTextAction()).onFirst().performTextReplacement("删除全部任务")
+        scrollTap("查询")
+        waitFor("仅支持下方的只读查询")
+        assertEquals(0, questions.get())
+        scrollTap("哪台开发机在等我")
+        waitFor("已等候 12 分钟")
+        assertEquals(1, questions.get())
+        scrollTap("日报")
+        waitFor("家庭日报未订阅")
+        scrollTap("日报与提醒设置")
+        ui.onAllNodes(isToggleable()).onFirst().performScrollTo().performClick()
+        scrollTap("保存设置")
+        waitFor("家庭日报已订阅")
+        assertTrue(org.json.JSONObject(options).getBoolean("daily"))
+        assertFalse(org.json.JSONObject(options).getBoolean("forecast"))
     }
 
     @Test

@@ -19,7 +19,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.*
 import com.eggleader.home.data.*
+import com.eggleader.home.designsystem.*
 import com.eggleader.home.model.*
+import com.eggleader.home.notifications.inbox
 
 @Composable
 private fun Search(ws: Workspace, route: Screen, placeholder: String) {
@@ -131,14 +133,7 @@ fun LazyListScope.records(ws: Workspace, route: Screen, feed: Feed, enabled: Boo
                 }
             }
         }
-        Page.Inbox -> {
-            item { Title("我的提醒", "仅显示与当前账号和权限相关的消息。点按消息标为已读。") }
-            items(feed.messages) { msg ->
-                Line(msg.title, stamp(msg.at), msg.target?.icon(), if (msg.read) "已读" else "未读") {
-                    ws.open(msg)
-                }
-            }
-        }
+        Page.Inbox -> inbox(feed.messages, ws::open)
         Page.Downloads -> item { Title("我的下载记录", "显示此账号发起的影视下载及处理进度。") }
         Page.Sites -> item { Title("站点快照") }
         else -> Unit
