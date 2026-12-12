@@ -1,0 +1,105 @@
+package com.eggleader.home.model
+
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import kotlin.math.roundToInt
+
+data class Account(val id: Long, val label: String, val permissions: Set<String>) {
+    fun can(rule: String): Boolean = "*" in permissions || rule in permissions
+    fun maySee(page: Page): Boolean = page.permission?.let(::can) ?: true
+}
+
+enum class Page(val label: String, val permission: String? = null) {
+    Home("总览"), Hub("AI 中枢", "HOME_HUB_READ"),
+    Library("追踪", "MEDIA_DISCOVERY_READ"), Runs("入库任务", "MEDIA_DISCOVERY_READ"),
+    Downloads("下载记录", "MEDIA_DISCOVERY_READ"), Torrents("下载器", "DOWNLOAD_READ"),
+    Sites("站点", "SITE_READ"), Music("音乐", "SERVER_READ"),
+    Inbox("收件箱"), Settings("我的"), Members("家庭成员", "USER_UPDATE")
+}
+
+fun destination(key: String) = when (key) {
+    "vibe_waiting","ai_quota","ai_auth_required","hub" -> Page.Hub
+    "media_workflows","workflow" -> Page.Runs
+    "site_failures" -> Page.Sites
+    "downloads" -> Page.Downloads
+    "playback_protection" -> Page.Torrents
+    "subscriptions" -> Page.Library
+    "home" -> Page.Home
+    else -> null
+}
+
+data class Alert(val key: String, val title: String, val count: Int, val detail: String="", val level: String="info")
+data class Attention(val items: List<Alert>, val partial: Boolean, val allClear: Boolean, val updated: Long) {
+    val count get() = items.sumOf { it.count }
+    fun clear(fresh: Boolean) = fresh && !partial && allClear && items.isEmpty()
+}
+data class Snapshot<T>(val data:T, val fetched:Long, val stale:Boolean=false)
+data class Metric(val name:String, val value:String, val note:String="", val fraction:Float?=null)
+data class Row(val id:Long, val title:String, val status:String, val detail:String="", val progress:Float?=null)
+data class Tracking(val id:Long,val title:String,val enabled:Boolean,val archived:Boolean,val seasons:List<Int>,val fingerprint:String)
+data class Entry(val id:String,val name:String)
+data class Song(val server:Long,val id:Long,val title:String,val artist:String,val album:String,val duration:Long)
+data class Torrent(val server:Long,val hash:String,val name:String,val status:String,val progress:Float,val speed:String,val protected:Boolean) {
+    val paused get()=status.startsWith("paused",true) || status.startsWith("stopped",true)
+}
+data class Notice(val id:Long,val title:String,val category:String,val target:Page?,val targetId:Long?,val at:Long,val read:Boolean)
+data class DeviceSession(val id:String,val label:String,val current:Boolean,val issued:Long,val expiry:Long)
+data class Batch<T>(val items:List<T>,val more:Boolean)
+data class Link(val id:Long,val label:String,val role:String,val superuser:Boolean)
+data class Hub(val devices:List<Metric> = emptyList(),val quotas:List<Metric> = emptyList(),val phase:String="",val requestId:String="",val partial:Boolean=false)
+sealed interface Live {
+    data class Usage(val items:List<Metric>):Live
+    data class Devices(val items:List<Metric>):Live
+    data class Phase(val id:String,val state:String):Live
+}
+data class Pending(val type:String,val id:Long,val hash:String="",val goal:Boolean,val since:Long=System.currentTimeMillis())
+sealed interface Change<out T> {
+    data class Applied<T>(val value:T):Change<T>
+    data class Rejected(val reason:String):Change<Nothing>
+    data class Uncertain(val intent:Pending):Change<Nothing>
+}
+class Fault(val status:Int, override val message:String):Exception(message)
+fun Throwable.friendly() = when(this){
+    is Fault -> message
+    is java.net.UnknownHostException -> "无法找到家庭服务，请检查网络和地址"
+    is javax.net.ssl.SSLException -> "无法验证服务器证书，请检查 HTTPS 地址"
+    is java.io.IOException -> "连接中断，请检查网络"
+    else -> "无法读取服务数据，请稍后刷新"
+}
+fun parseTime(value:String):Long = runCatching { Instant.parse(value).toEpochMilli() }.getOrElse {
+    runCatching { LocalDateTime.parse(value).atZone(ZoneId.of("Asia/Shanghai")).toInstant().toEpochMilli() }.getOrDefault(0)
+}
+fun stamp(ms:Long):String = if(ms<=0L)"暂无时间" else
+    DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(ms))
+fun rate(bytes:Long):String = when {
+    bytes<0 -> "未知"
+    bytes<1024 -> "$bytes B/s"
+    bytes<1048576 -> "${bytes/1024} KiB/s"
+    else -> "${(bytes/104857.6).roundToInt()/10.0} MiB/s"
+}
+fun friendlyState(state:String) = when(state){
+    "ok","available" -> "正常"
+    "offline" -> "离线"
+    "idle" -> "空闲"
+    "working","running","busy" -> "运行中"
+    "waiting_input" -> "等待输入"
+    "stale" -> "数据已过期"
+    "error","failed" -> "失败"
+    "auth_required" -> "需授权"
+    "warning" -> "余量偏低"
+    "exhausted","rate_limited" -> "已达上限"
+    "paused","pausedDL","pausedUP","stoppedDL","stoppedUP" -> "已暂停"
+    "recovery_required","attention" -> "需要处理"
+    "active","downloading","forcedDL" -> "下载中"
+    "completed" -> "已完成"
+    "queued","waiting" -> "等待中"
+    "watching" -> "追踪中"
+    "checking" -> "检查中"
+    "matched" -> "已匹配"
+    "imported","imported_current" -> "已入库"
+    "importing" -> "入库中"
+    "uploading","stalledUP" -> "做种中"
+    else -> state.ifBlank { "未知" }
+}

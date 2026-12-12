@@ -1,0 +1,119 @@
+name: EGG Home Android
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Android verification and APK
+    runs-on: android-build
+    timeout-minutes: 45
+    env:
+      ANDROID_HOME: /tmp/android-sdk
+      ANDROID_SDK_ROOT: /tmp/android-sdk
+      CI: "true"
+      USE_DEPENDENCY_MIRRORS: "true"
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: gradle
+
+      - name: Restore Android SDK cache
+        id: android-sdk-cache
+        uses: actions/cache@v4
+        with:
+          path: /tmp/android-sdk
+          key: android-sdk-37.0-r02-build-tools-36.0.0-r36-linux
+
+      - name: Install Android SDK archives
+        if: steps.android-sdk-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          install_archive() {
+            local url="$1"
+            local sha1="$2"
+            local destination="$3"
+            local work_dir
+            local source_properties
+
+            work_dir="$(mktemp -d)"
+            curl --fail --location --retry 3 --connect-timeout 15 \
+              --output "$work_dir/package.zip" "$url"
+            echo "$sha1  $work_dir/package.zip" | sha1sum --check --status
+            unzip -q "$work_dir/package.zip" -d "$work_dir/unpacked"
+            source_properties="$(find "$work_dir/unpacked" -type f \
+              -name source.properties -print -quit)"
+            test -n "$source_properties"
+            mkdir -p "$destination"
+            cp -R "$(dirname "$source_properties")/." "$destination/"
+          }
+
+          install_archive \
+            "https://dl.google.com/android/repository/platform-37.0_r02.zip" \
+            "ed8ebf7f8822a4de5686d427f237d2fa30ff7410" \
+            "$ANDROID_HOME/platforms/android-37.0"
+          install_archive \
+            "https://dl.google.com/android/repository/build-tools_r36_linux.zip" \
+            "b0b6376977657e8ad9b969bacf4093601da2c6fb" \
+            "$ANDROID_HOME/build-tools/36.0.0"
+
+      - name: Accept Android SDK license
+        shell: bash
+        run: |
+          mkdir -p "$ANDROID_HOME/licenses"
+          printf '%s\n' "24333f8a63b6825ea9c5514f83c2829b004d1fee" \
+            >"$ANDROID_HOME/licenses/android-sdk-license"
+
+      - name: Select CI Gradle distribution mirror
+        shell: bash
+        run: >-
+          sed -i
+          's#^distributionUrl=.*#distributionUrl=https\\://mirrors.cloud.tencent.com/gradle/gradle-9.7.1-bin.zip#'
+          gradle/wrapper/gradle-wrapper.properties
+
+      - name: Unit tests, lint and debug APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew --no-daemon --max-workers=2 --stacktrace testDebugUnitTest lintDebug :app:assembleDebug
+          mkdir -p artifacts
+          apk="artifacts/home-android-debug.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "$apk"
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          "$tools/apksigner" verify --verbose --print-certs "$apk"
+          "$tools/aapt" dump badging "$apk" > artifacts/manifest.txt
+          grep -q "^package: name='com.eggleader.home'" artifacts/manifest.txt
+          grep -q "^launchable-activity: name='com.eggleader.home.MainActivity'" artifacts/manifest.txt
+          printf '%s\n' "$GITHUB_SHA" > artifacts/REVISION
+          (cd artifacts && sha256sum home-android-debug.apk | tee SHA256SUMS)
+      - name: Upload verified APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: home-android-apk
+          path: artifacts/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-reports
+          path: |
+            **/build/reports/tests/**/*
+            **/build/reports/lint-results-debug.*
+          if-no-files-found: warn
+          retention-days: 14

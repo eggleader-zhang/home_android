@@ -1,0 +1,7 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget" android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical"
+    android:padding="16dp" android:gravity="center_vertical" android:background="@drawable/widget_background">
+    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/widget_title" android:textColor="#62EFD1" android:textSize="13sp" android:textStyle="bold"/>
+    <TextView android:id="@+id/summary" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/widget_locked" android:textColor="#F4F7FE" android:textSize="18sp" android:textStyle="bold" android:layout_marginTop="4dp"/>
+    <TextView android:id="@+id/time" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="#C1CBE1" android:textSize="12sp"/>
+</LinearLayout>

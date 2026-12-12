@@ -1,0 +1,165 @@
+package com.eggleader.home.data
+
+import com.eggleader.home.model.*
+import com.eggleader.home.network.HomeApi
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.security.MessageDigest
+import kotlin.random.Random
+
+data class StreamState(val items:List<Metric>?=null, val live:Boolean=false, val note:String="正在连接")
+data class Phase(val id:String="",val state:String="")
+
+class Repository internal constructor(
+    val account:Account, internal val api:HomeApi, val sid:String, val installation:String,
+    val push:Boolean, val generation:String, private val db:Cache
+) {
+    val mobile get()=sid.isNotEmpty()
+    val origin get()=api.transport.origin
+    val audio get()=api.transport.audio
+    internal val verifying=Mutex()
+    val offline=MutableStateFlow(false)
+    private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
+    private fun checkSession()=scope.ensureActive()
+    private val operations=Operations(generation,db,::checkSession)
+    private val dashboard=Mutex()
+    private val phases=MutableStateFlow<Map<String,String>>(emptyMap())
+    val currentPhase=MutableStateFlow(Phase())
+
+    fun maySee(page:Page)=account.maySee(page) && when(page){
+        Page.Inbox -> mobile
+        Page.Members -> mobile && account.can("USER_READ")
+        else -> true
+    }
+    val sections=listOfNotNull(
+        "ai-hub".takeIf{account.can("HOME_HUB_READ")},
+        "sites-ops".takeIf{account.can("SITE_READ") || account.can("MEDIA_DISCOVERY_READ")},
+        "downloads".takeIf{account.can("DOWNLOAD_READ")},
+        "media".takeIf{account.can("MEDIA_LIBRARY_READ")},
+        "docker".takeIf{account.can("DOCKER_READ")},
+        "tasks".takeIf{account.can("JOB_READ")}
+    )
+    suspend fun summary()=db.summary(generation)?.restore()
+    suspend fun attention():Snapshot<Attention> = dashboard.withLock {
+        checkSession()
+        val data=api.attention()
+        checkSession()
+        val fetched=System.currentTimeMillis()
+        db.save(summary(generation,data,fetched))
+        Snapshot(data,fetched)
+    }
+    suspend fun metrics(section:String)=api.metrics(section)
+    suspend fun runs(offset:Int,onlyPending:Boolean)=api.runs(offset,onlyPending)
+    suspend fun run(id:Long)=api.run(id)
+    suspend fun subscriptions(offset:Int,query:String)=api.subscriptions(offset,query)
+    suspend fun tracking(id:Long)=api.tracking(id)
+    suspend fun downloads(offset:Int)=api.downloads(offset)
+    suspend fun downloaders()=api.downloaders()
+    suspend fun torrents(server:Long)=api.torrents(server)
+    suspend fun sites(offset:Int)=api.sites(offset)
+    suspend fun members()=api.members()
+    suspend fun sessions()=api.sessions()
+    suspend fun servers()=api.servers()
+    suspend fun libraries(server:Long)=api.libraries(server)
+    suspend fun songs(server:Long,lib:Long,query:String,offset:Int)=api.songs(server,lib,query,offset)
+    suspend fun openMusic()=api.openMusic()
+    suspend fun playback(song:Song)=api.playback(song)
+    suspend fun install(endpoint:String?)=api.install(installation,endpoint)
+    suspend fun inbox(after:Long)=api.inbox(after)
+    suspend fun markRead(id:Long)=api.markRead(id)
+
+    private fun stream(kind:String) = flow {
+        var previous=StreamState()
+        var backoff=1L
+        while(currentCoroutineContext().isActive) {
+            var failure:Throwable?=null
+            try {
+                api.events(kind).collect { event ->
+                    val rows=when(event) {
+                        is Live.Devices -> event.items
+                        is Live.Usage -> event.items
+                        is Live.Phase -> {
+                            phases.update{(it + (event.id to event.state)).entries.toList().takeLast(16).associate{p->p.toPair()}}
+                            currentPhase.update{ if(it.id==event.id) Phase(it.id,event.state) else it }
+                            return@collect
+                        }
+                    }
+                    previous=StreamState(rows,true,"实时")
+                    emit(previous)
+                    backoff=1L
+                }
+            } catch(e:CancellationException){throw e}
+            catch(e:Exception){failure=e}
+            if(failure is Fault && failure.status in setOf(401,403,429)){
+                emit(StreamState(note=failure.friendly()))
+                break
+            }
+            emit(previous.copy(live=false,note="连接中断，数据可能过期"))
+            // Read only while disconnected. An earlier REST read can never overwrite a later event.
+            try {
+                val snapshot=if(kind=="usage") api.usage() else api.devices()
+                previous=StreamState(snapshot,false,"快照 · 正在重连")
+                emit(previous)
+            }catch(e:CancellationException){throw e}
+            catch(e:Exception){
+                if(e is Fault && e.status in setOf(401,403,429)){
+                    emit(StreamState(note=e.friendly()))
+                    break
+                }
+            }
+            delay(backoff*1000+Random.nextLong(750))
+            backoff=(backoff*2).coerceAtMost(45)
+        }
+    }.stateIn(scope,SharingStarted.WhileSubscribed(0,0),StreamState())
+
+    val usage=stream("usage")
+    val devices=stream("devices")
+    suspend fun requestRefresh() {
+        val id=api.refreshAi()
+        currentPhase.value=Phase(id,phases.value[id]?:"已受理")
+    }
+
+    suspend fun pending()=operations.pending()
+    suspend fun switch(item:Tracking):Change<Tracking> {
+        if(!account.can("MEDIA_SUBSCRIPTION_CONTROL") || item.archived ||
+            !item.enabled && !account.can("SITE_READ")) return Change.Rejected("当前不能更改追踪")
+        return operations.perform(Pending("tracking",item.id,goal=!item.enabled)){
+            api.updateTracking(item,!item.enabled)
+        }
+    }
+    suspend fun control(item:Torrent)=operations.perform(Pending("torrent",item.server,item.hash,!item.paused)){
+        val latest=api.torrents(item.server).firstOrNull{it.hash==item.hash}
+        if(latest==null || latest.paused!=item.paused || latest.protected) throw Fault(409,"下载状态已变化，请刷新")
+        api.controlTorrent(latest,!item.paused)
+    }
+    suspend fun role(member:Link)=operations.perform(Pending("role",member.id,goal=member.role=="管理员")){
+        api.role(member.id,member.role=="管理员")
+    }
+    private fun digest(value:String)=MessageDigest.getInstance("SHA-256").digest(value.toByteArray())
+        .joinToString(""){ "%02x".format(it) }
+    suspend fun revoke(device:DeviceSession)=operations.perform(Pending("device",0,digest(device.id),true)){
+        api.revoke(device.id)
+    }
+    suspend fun reconcile()=operations.resolve { p->
+        when(p.type) {
+            "tracking" -> api.tracking(p.id).let{
+                "${it.title} · 当前"+(if(it.enabled)"追踪中" else "已暂停")+it.scopeText()
+            }
+            "torrent" -> api.torrents(p.id).firstOrNull{it.hash==p.hash}?.let{
+                "${it.name} · 当前${friendlyState(it.status)}"
+            } ?: "此下载任务已不在列表"
+            "device" -> if(api.sessions().any{digest(it.id)==p.hash})"该设备仍在线" else "该设备已不在会话列表"
+            "role" -> api.members().first{it.id==p.id}.let{"${it.label} · 当前身份为${it.role}"}
+            else -> throw Fault(0,"无法核对，请重新登录")
+        }
+    }
+    internal suspend fun close() {
+        scope.cancel()
+        api.transport.clear()
+        dashboard.withLock {db.discard(generation)}
+        phases.value=emptyMap()
+    }
+}
+fun Tracking.scopeText()=if(seasons.isEmpty())" · 全部范围" else " · 第 ${seasons.joinToString("、")} 季"
