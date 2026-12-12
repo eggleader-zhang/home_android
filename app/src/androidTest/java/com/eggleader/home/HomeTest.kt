@@ -72,6 +72,9 @@ class HomeTest {
     private val tracks = AtomicInteger()
     @Volatile private var enabled = true
     @Volatile private var nickname = "小麦"
+    @Volatile private var layouts = false
+    private val saves = AtomicInteger()
+    @Volatile private var savedLayout: String? = null
     @Volatile private var member = false
     @Volatile private var failDashboard = false
     @Volatile private var issuedMusic = false
@@ -111,7 +114,9 @@ class HomeTest {
                 override fun dispatch(request: RecordedRequest): MockResponse {
                     val path = request.requestUrl!!.encodedPath.removePrefix("/api/v1/")
                     if (path == "mobile/capabilities")
-                        return ok("""{"version":1,"unified_push":false}""")
+                        return ok(
+                            """{"version":1,"unified_push":false,"features":{"layout":${if(layouts)1 else 0}}}"""
+                        )
                     if (path == "mobile/sessions" && request.method == "POST") {
                         return if ("second_factor=123456" in request.body.readUtf8()) token(true)
                         else ok("""{"requires_two_factor":true}""")
@@ -134,13 +139,38 @@ class HomeTest {
                     if (denied || request.getHeader("Authorization") != "Bearer fixture")
                         return MockResponse().setResponseCode(401)
                     return when (path) {
+                        "mobile/layout" -> {
+                            if (request.method == "GET") {
+                                val rev = if (saves.get() > 0) 2 else 1
+                                ok(
+                                    savedLayout
+                                        ?: """{"revision":$rev,"cards":[{"id":"attention","size":"expanded"}]}"""
+                                )
+                            } else {
+                                val count = saves.incrementAndGet()
+                                if (request.getHeader("If-Match") != "\"$count\"")
+                                    MockResponse().setResponseCode(400)
+                                else if (count == 1) MockResponse().setResponseCode(412)
+                                else
+                                    ok(
+                                        org.json
+                                            .JSONObject(request.body.readUtf8())
+                                            .put("revision", 3)
+                                            .toString()
+                                            .also { savedLayout = it }
+                                    )
+                            }
+                        }
                         "users/me" ->
                             if (disabledProfile) MockResponse().setResponseCode(503)
                             else if (member)
                                 ok(
                                     """{"id":2,"nickname":"小雨","groups":[{"permissions":["MEDIA_DISCOVERY_READ"]}]}"""
                                 )
-                            else ok("""{"id":1,"nickname":"$nickname","is_superuser":true,"groups":[]}""")
+                            else
+                                ok(
+                                    """{"id":1,"nickname":"$nickname","is_superuser":true,"groups":[]}"""
+                                )
                         "dashboard/attention" ->
                             if (failDashboard) MockResponse().setResponseCode(503)
                             else
@@ -273,6 +303,59 @@ class HomeTest {
         runBlocking { home.sessions.logout() }
         home.client.dispatcher.cancelAll()
         server.shutdown()
+    }
+
+    @Test
+    fun editConflictIsPreviewedBeforeOverwrite() {
+        layouts = true
+        signIn()
+        ui.waitUntil(5000) { app.sessions.current?.cards?.layout?.value?.revision == 1 }
+        ui.onNodeWithContentDescription("编辑首页").performClick()
+        waitFor("待办摘要")
+        ui.onNodeWithContentDescription("下移待办摘要").performClick()
+        tap("保存并同步")
+        waitFor("其他设备已调整首页")
+        assertEquals(1, saves.get())
+        tap("用本机覆盖云端")
+        ui.waitUntil(5000) { app.sessions.current?.cards?.layout?.value?.revision == 3 }
+        assertEquals("shortcuts", app.sessions.current!!.cards.layout.value.cards.first().id)
+        assertEquals(2, saves.get())
+    }
+
+    @Test
+    fun roomMigrationPreservesPendingAndAppliesAtomicDelta() {
+        val name = "upgrade-${java.util.UUID.randomUUID()}.db"
+        val home = app
+        home.openOrCreateDatabase(name, Context.MODE_PRIVATE, null).use { db ->
+            db.execSQL(
+                "CREATE TABLE Summary (owner TEXT NOT NULL PRIMARY KEY, counts TEXT NOT NULL,fetched INTEGER NOT NULL)"
+            )
+            db.execSQL(
+                "CREATE TABLE PendingAction (owner TEXT NOT NULL PRIMARY KEY,type TEXT NOT NULL,id INTEGER NOT NULL,hash TEXT NOT NULL,goal INTEGER NOT NULL,since INTEGER NOT NULL)"
+            )
+            db.execSQL("INSERT INTO PendingAction VALUES ('a','tracking',23,'',1,15)")
+            db.version = 1
+        }
+        val store = com.eggleader.home.data.LocalStore.open(home, name)
+        try {
+            runBlocking {
+                val row = store.records().pending("a").single().value()
+                assertEquals(23L, row.id)
+                assertEquals("", row.requestKey)
+                val dao = store.layers()
+                val value = com.eggleader.home.data.CachedValue("a", "downloads", "1", "{}", 100)
+                dao.apply("a", "downloads", listOf(value), emptyList(), "cursor", 300)
+                dao.prune(200)
+                assertEquals(1, dao.items("a", "downloads").size)
+                assertTrue(dao.items("b", "downloads").isEmpty())
+                dao.apply("a", "downloads", emptyList(), listOf("1"), "next", 400)
+                assertTrue(dao.items("a", "downloads").isEmpty())
+                assertEquals("next", dao.get("a", "downloads", "@cursor")?.json)
+            }
+        } finally {
+            store.close()
+            home.deleteDatabase(name)
+        }
     }
 
     @Test

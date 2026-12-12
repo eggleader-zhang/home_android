@@ -26,6 +26,7 @@ internal constructor(
     val push: Boolean,
     val generation: String,
     private val db: Cache,
+    layers: Layers,
 ) {
     @Volatile
     var account = account
@@ -47,6 +48,13 @@ internal constructor(
     private fun checkSession() = scope.ensureActive()
 
     private val operations = Operations(generation, db, ::checkSession)
+    private val reads = SharedReads(scope)
+    val partition = digest("${api.transport.instance}/${account.id}/$generation")
+    val cards = CardStore(layers, partition, api, ::checkSession)
+    val paths = api.paths
+
+    fun supports(feature: String) = api.transport.has(feature)
+
     private val dashboard = Mutex()
     private val phases = RefreshPhases(scope)
     val currentPhase = phases.current
@@ -71,24 +79,34 @@ internal constructor(
 
     suspend fun latestRelease() = api.latestRelease().also { checkSession() }
 
-    suspend fun downloadRelease(info: com.eggleader.home.network.AndroidRelease, file: java.io.File, progress: (Int) -> Unit) {
+    suspend fun downloadRelease(
+        info: com.eggleader.home.network.AndroidRelease,
+        file: java.io.File,
+        progress: (Int) -> Unit,
+    ) {
         checkSession()
         api.downloadRelease(info, file, progress)
         checkSession()
     }
 
-    suspend fun summary() = db.summary(generation)?.restore()
+    suspend fun summary() =
+        db.summary(generation)
+            ?.takeIf { System.currentTimeMillis() - it.fetched in 0..86400000L }
+            ?.restore()
 
-    suspend fun attention(): Snapshot<Attention> = dashboard.withLock {
-        checkSession()
-        val data = api.attention()
-        checkSession()
-        val fetched = System.currentTimeMillis()
-        db.save(summary(generation, data, fetched))
-        Snapshot(data, fetched)
-    }
+    suspend fun attention(): Snapshot<Attention> =
+        reads.run("attention") {
+            dashboard.withLock {
+                checkSession()
+                val data = api.attention()
+                checkSession()
+                val fetched = System.currentTimeMillis()
+                db.save(summary(generation, data, fetched))
+                Snapshot(data, fetched)
+            }
+        }
 
-    suspend fun metrics(section: String) = api.metrics(section)
+    suspend fun metrics(section: String) = reads.run("metrics/$section") { api.metrics(section) }
 
     suspend fun runs(offset: Int, onlyPending: Boolean) = api.runs(offset, onlyPending)
 
@@ -207,18 +225,21 @@ internal constructor(
                 !item.enabled && !account.can("SITE_READ")
         )
             return Change.Rejected("当前不能更改追踪")
-        return operations.perform(Pending("tracking", item.id, goal = !item.enabled)) {
-            api.updateTracking(item, !item.enabled)
+        val action = Pending("tracking", item.id, goal = !item.enabled)
+        return operations.perform(action) {
+            api.updateTracking(item, !item.enabled, action.requestKey)
         }
     }
 
-    suspend fun control(item: Torrent) =
-        operations.perform(Pending("torrent", item.server, item.hash, !item.paused)) {
+    suspend fun control(item: Torrent): Change<Unit> {
+        val action = Pending("torrent", item.server, item.hash, !item.paused)
+        return operations.perform(action) {
             val latest = api.torrents(item.server).firstOrNull { it.hash == item.hash }
             if (latest == null || latest.paused != item.paused || latest.protected)
                 throw Fault(409, "下载状态已变化，请刷新")
-            api.controlTorrent(latest, !item.paused)
+            api.controlTorrent(latest, !item.paused, action.requestKey)
         }
+    }
 
     suspend fun role(member: Link) =
         operations.perform(Pending("role", member.id, goal = member.role == "管理员")) {
@@ -236,6 +257,20 @@ internal constructor(
         }
 
     suspend fun reconcile() = operations.resolve { p ->
+        if (
+            p.type in setOf("tracking", "torrent") &&
+                p.requestKey.isNotEmpty() &&
+                supports("operations")
+        ) {
+            val state =
+                try {
+                    api.sync.receipt(p.requestKey)
+                } catch (e: Fault) {
+                    if (e.status == 404) null else throw e
+                }
+            if (state == "processing") throw Fault(0, "服务端仍在处理，请稍后核对")
+            if (state == "failed") return@resolve "操作失败，已停止，请刷新核对"
+        }
         when (p.type) {
             "tracking" ->
                 api.tracking(p.id).let {
@@ -258,6 +293,8 @@ internal constructor(
         scope.cancel()
         api.transport.clear()
         dashboard.withLock { db.discard(generation) }
+        paths.clear()
+        cards.clear()
         phases.clear()
     }
 }

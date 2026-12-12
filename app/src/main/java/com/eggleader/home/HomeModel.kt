@@ -102,13 +102,6 @@ data class Feed(
     val torrents: List<Torrent> = emptyList(),
 )
 
-data class Dashboard(
-    val snapshot: Snapshot<Attention>? = null,
-    val loading: Boolean = true,
-    val error: String = "",
-    val cards: Map<String, List<Metric>> = emptyMap(),
-)
-
 data class Prompt(
     val title: String,
     val description: String,
@@ -123,7 +116,8 @@ class Workspace(val app: HomeApp, val repo: Repository, parent: CoroutineScope) 
     private val stack = mutableListOf<Screen>()
     val screen = MutableStateFlow(Screen())
     val feed = MutableStateFlow(Feed())
-    val home = MutableStateFlow(Dashboard())
+    val overview = OverviewState(this, scope)
+    val home = overview.state
     val dialog = MutableStateFlow<Prompt?>(null)
     val writing = MutableStateFlow(false)
     val pending = MutableStateFlow<Pending?>(null)
@@ -166,6 +160,12 @@ class Workspace(val app: HomeApp, val repo: Repository, parent: CoroutineScope) 
         load()
     }
 
+    fun query(value: String) {
+        screen.value = screen.value.copy(query = value.trim())
+        feed.value = Feed()
+        load()
+    }
+
     fun back() {
         screen.value = stack.removeLastOrNull() ?: Screen()
         feed.value = Feed()
@@ -180,13 +180,34 @@ class Workspace(val app: HomeApp, val repo: Repository, parent: CoroutineScope) 
         job?.cancel()
         if (!repo.maySee(target.page) || !current) return
         if (target.page == Page.Home) {
-            job = scope.launch { dashboard(ticket) }
+            job = scope.launch { overview.refresh { ticket == revision && current } }
             return
         }
         val old = if (more) feed.value else Feed()
         feed.value = old.copy(busy = true, error = "")
         job = scope.launch {
             try {
+                val domain =
+                    when {
+                        more || target.id != null || target.query.isNotBlank() -> null
+                        target.page == Page.Downloads -> "downloads"
+                        target.page == Page.Library -> "subscriptions"
+                        else -> null
+                    }
+                if (domain != null && repo.supports("changes")) {
+                    val cache = repo.cards.rows(domain)
+                    if (cache.isNotEmpty() && current && ticket == revision)
+                        feed.value = Feed(rows = cache, error = "上次记录，正在核对")
+                    launch {
+                        try {
+                            repo.cards.sync(domain, true)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            /* The normal paged request remains authoritative. */
+                        }
+                    }
+                }
                 val results =
                     when (target.page) {
                         Page.Library ->
@@ -233,49 +254,15 @@ class Workspace(val app: HomeApp, val repo: Repository, parent: CoroutineScope) 
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                val previous = if (e is Fault && e.status in setOf(401, 403)) Feed() else old
+                val previous = if (e is Fault && e.status in setOf(401, 403)) Feed() else feed.value
                 if (ticket == revision && current)
                     feed.value = previous.copy(busy = false, error = e.friendly())
             }
         }
     }
 
-    private fun Feed.append(batch: Batch<Row>) = copy(rows = rows + batch.items, more = batch.more)
-
-    private suspend fun dashboard(ticket: Long) = supervisorScope {
-        home.value = Dashboard(home.value.snapshot?.copy(stale = true))
-        if (home.value.snapshot == null) home.value = Dashboard(repo.summary())
-        try {
-            val snap = repo.attention()
-            if (ticket != revision || !current) return@supervisorScope
-            home.value = Dashboard(snap, false)
-            HomeWidget.draw(app, snap)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (ticket != revision || !current) return@supervisorScope
-            if (e is Fault && e.status in setOf(401, 403)) {
-                home.value = Dashboard(null, false, e.friendly())
-                HomeWidget.draw(app, null)
-                return@supervisorScope
-            }
-            home.value = Dashboard(home.value.snapshot?.copy(stale = true), false, e.friendly())
-        }
-        repo.sections.forEach { section ->
-            launch {
-                val values =
-                    try {
-                        repo.metrics(section)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        listOf(Metric(sectionName(section), "暂不可用", e.friendly()))
-                    }
-                if (ticket == revision && current)
-                    home.update { it.copy(cards = it.cards + (section to values)) }
-            }
-        }
-    }
+    private fun Feed.append(batch: Batch<Row>) =
+        copy(rows = (rows + batch.items).distinctBy { it.id }, more = batch.more)
 
     fun open(message: Notice) {
         if (!message.read)

@@ -9,14 +9,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.*
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -142,10 +143,39 @@ fun Failure(text: String, retry: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun Shell(ws: Workspace, mode: String, design: String, logout: () -> Unit) {
     val route by ws.screen.collectAsStateWithLifecycle()
     UpdatePrompt(ws.updater)
+    HomeDialogs(ws)
+    val cards by ws.repo.cards.layout.collectAsStateWithLifecycle()
+    val network by ws.repo.paths.connection.collectAsStateWithLifecycle()
+    var address by remember { mutableStateOf(false) }
+    val cfg = LocalConfiguration.current
+    val wide = cfg.screenWidthDp >= 600 && cfg.fontScale <= 1.25f
+    if (address)
+        AlertDialog(
+            onDismissRequest = { address = false },
+            title = { Text("当前连接") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(network.active)
+                    Caption(network.note)
+                    if (network.checked != 0L) Caption("最近检查 · " + stamp(network.checked))
+                    Caption("登录、播放和写入始终使用登录地址。")
+                }
+            },
+            confirmButton = {
+                TextButton({
+                    address = false
+                    ws.go(Page.Settings)
+                }) {
+                    Text("连接设置")
+                }
+            },
+            dismissButton = { TextButton({ address = false }) { Text("关闭") } },
+        )
     val feed by ws.feed.collectAsStateWithLifecycle()
     val dashboard by ws.home.collectAsStateWithLifecycle()
     val offline by ws.repo.offline.collectAsStateWithLifecycle()
@@ -193,19 +223,23 @@ fun Shell(ws: Workspace, mode: String, design: String, logout: () -> Unit) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (page == Page.Home) {
-                    Spacer(Modifier.width(8.dp))
                     Text(
                         "EGG & Ping",
-                        style = MaterialTheme.typography.titleLarge,
+                        Modifier.weight(1f).padding(start = 4.dp),
+                        style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
-                        "  HOME",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = palette.primary,
-                        letterSpacing = 2.sp,
-                    )
+                    TextButton({ address = true }, contentPadding = PaddingValues(4.dp)) {
+                        Text(
+                            if (offline) "离线" else if (network.secondary) "备用" else "主站",
+                            maxLines = 1,
+                        )
+                    }
+                    IconButton({ ws.overview.editing.value = true }) {
+                        Icon(Icons.Rounded.Tune, "编辑首页")
+                    }
                 } else {
                     IconButton(ws::back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回") }
                     Text(
@@ -218,7 +252,7 @@ fun Shell(ws: Workspace, mode: String, design: String, logout: () -> Unit) {
                         style = MaterialTheme.typography.titleLarge,
                     )
                 }
-                Spacer(Modifier.weight(1f))
+                if (page != Page.Home) Spacer(Modifier.weight(1f))
                 if (page != Page.Inbox && ws.repo.mobile)
                     IconButton({ ws.go(Page.Inbox) }) { Icon(Page.Inbox.icon(), "收件箱") }
                 IconButton({ if (page == Page.Hub) ws.repo.reconnect() else ws.load() }) {
@@ -274,45 +308,54 @@ fun Shell(ws: Workspace, mode: String, design: String, logout: () -> Unit) {
             Modifier.fillMaxSize().padding(insets).imePadding(),
             contentAlignment = Alignment.TopCenter,
         ) {
-            key(route) {
-                LazyColumn(
-                    Modifier.widthIn(max = 760.dp).fillMaxSize(),
-                    contentPadding =
-                        PaddingValues(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 32.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+            key(route.copy(query = "")) {
+                PullToRefreshBox(
+                    isRefreshing = false,
+                    onRefresh = { if (page == Page.Hub) ws.repo.reconnect() else ws.load() },
+                    modifier = Modifier.widthIn(max = 920.dp).fillMaxSize(),
                 ) {
-                    if (offline) item { Caption("上次身份检查未连接，部分数据可能过期", accent = palette.tertiary) }
-                    if (writing) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-                    pending?.let { request ->
-                        item {
-                            Panel {
-                                Text(
-                                    "操作结果待核对",
-                                    fontWeight = FontWeight.Bold,
-                                    color = palette.tertiary,
-                                )
-                                Caption("${stamp(request.since)} 的操作可能已生效。核对只读取服务器状态。")
-                                OutlinedButton(ws::reconcile, enabled = !writing) { Text("核对状态") }
+                    LazyColumn(
+                        Modifier.fillMaxSize(),
+                        contentPadding =
+                            PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 32.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        if (offline)
+                            item { Caption("上次身份检查未连接，部分数据可能过期", accent = palette.tertiary) }
+                        if (writing) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                        pending?.let { request ->
+                            item {
+                                Panel {
+                                    Text(
+                                        "操作结果待核对",
+                                        fontWeight = FontWeight.Bold,
+                                        color = palette.tertiary,
+                                    )
+                                    Caption("${stamp(request.since)} 的操作可能已生效。核对只读取服务器状态。")
+                                    OutlinedButton(ws::reconcile, enabled = !writing) {
+                                        Text("核对状态")
+                                    }
+                                }
                             }
                         }
-                    }
-                    if (page != Page.Home && feed.error.isNotBlank())
-                        item { Failure(feed.error) { ws.load() } }
-                    when (page) {
-                        Page.Home -> overview(ws, dashboard)
-                        Page.Hub -> item { HubContent(ws, writing) }
-                        Page.Settings -> settings(ws, feed, mode, design, canWrite, logout)
-                        Page.Music -> music(ws, route, feed, player)
-                        else -> records(ws, route, feed, canWrite)
-                    }
-                    if (page != Page.Home && feed.busy)
-                        item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-                    if (feed.more && !feed.busy)
-                        item {
-                            OutlinedButton({ ws.load(more = true) }, Modifier.fillMaxWidth()) {
-                                Text("加载更多")
-                            }
+                        if (page != Page.Home && feed.error.isNotBlank())
+                            item { Failure(feed.error) { ws.load() } }
+                        when (page) {
+                            Page.Home -> overview(ws, dashboard, cards, wide, player)
+                            Page.Hub -> item { HubContent(ws, writing) }
+                            Page.Settings -> settings(ws, feed, mode, design, canWrite, logout)
+                            Page.Music -> music(ws, route, feed, player)
+                            else -> records(ws, route, feed, canWrite)
                         }
+                        if (page != Page.Home && feed.busy)
+                            item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                        if (feed.more && !feed.busy)
+                            item {
+                                OutlinedButton({ ws.load(more = true) }, Modifier.fillMaxWidth()) {
+                                    Text("加载更多")
+                                }
+                            }
+                    }
                 }
             }
         }
@@ -338,119 +381,6 @@ fun Metrics(values: List<Metric>) {
             LinearProgressIndicator({ it.coerceIn(0f, 1f) }, Modifier.fillMaxWidth())
         }
         Caption(m.note)
-    }
-}
-
-fun LazyListScope.overview(ws: Workspace, state: Dashboard) {
-    val snap = state.snapshot
-    val data = snap?.data
-    item {
-        val shape = MaterialTheme.shapes.large
-        val status =
-            when {
-                data == null && state.loading -> "正在检查"
-                data == null -> "无法确认待办"
-                snap.stale -> "上次有 ${data.count} 项待办"
-                data.clear(true) -> "暂时没有待办"
-                data.count > 0 -> "${data.count} 项待处理"
-                else -> "部分状态未知"
-            }
-        Box(
-            Modifier.fillMaxWidth()
-                .clip(shape)
-                .background(
-                    Brush.horizontalGradient(
-                        listOf(palette.primaryContainer, palette.surfaceVariant)
-                    )
-                )
-        ) {
-            val color = palette.primary
-            Canvas(Modifier.size(146.dp).align(Alignment.CenterEnd).offset(x = 29.dp)) {
-                repeat(4) { index ->
-                    drawCircle(
-                        color.copy(alpha = .13f),
-                        size.width * (.19f + .099f * index),
-                        style = androidx.compose.ui.graphics.drawscope.Stroke(1.4.dp.toPx()),
-                    )
-                }
-                drawCircle(color, 6.dp.toPx())
-            }
-            Column(Modifier.padding(21.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    "你好，${ws.repo.account.label}",
-                    color = palette.onPrimaryContainer,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    status,
-                    fontSize = 27.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = palette.onPrimaryContainer,
-                )
-                if (snap != null)
-                    Caption(
-                        (if (snap.stale) "旧摘要" else if (data!!.partial) "部分来源未更新" else "最近更新") +
-                            " · " +
-                            stamp(data!!.updated.takeIf { it > 0 } ?: snap.fetched),
-                        accent = palette.onPrimaryContainer,
-                    )
-            }
-        }
-    }
-    if (state.loading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-    if (state.error.isNotBlank()) item { Failure(state.error) { ws.load() } }
-    items(data?.items.orEmpty()) { alert ->
-        val to = destination(alert.key)?.takeIf(ws.repo::maySee)
-        Line(
-            alert.title,
-            alert.detail,
-            Icons.Rounded.Flag,
-            "${alert.count} 项",
-            to?.let { { ws.go(it) } },
-        )
-    }
-    val quick = listOf(Page.Runs, Page.Downloads, Page.Torrents, Page.Sites).filter(ws.repo::maySee)
-    if (quick.isNotEmpty())
-        item {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                quick.forEach { page ->
-                    Column(
-                        Modifier.weight(1f)
-                            .clip(MaterialTheme.shapes.medium)
-                            .background(palette.surface)
-                            .clickable { ws.go(page) }
-                            .padding(vertical = 15.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(9.dp),
-                    ) {
-                        Icon(
-                            page.icon(),
-                            null,
-                            tint = palette.secondary,
-                            modifier = Modifier.size(25.dp),
-                        )
-                        Text(
-                            page.label,
-                            style = MaterialTheme.typography.labelMedium,
-                            textAlign = TextAlign.Center,
-                        )
-                    }
-                }
-            }
-        }
-    if (ws.repo.sections.isNotEmpty()) item { Title("运行概况") }
-    items(ws.repo.sections) { section ->
-        val values = state.cards[section]
-        val target =
-            when (section) {
-                "ai-hub" -> Page.Hub
-                "downloads" -> Page.Torrents
-                "sites-ops" -> if (ws.repo.maySee(Page.Sites)) Page.Sites else Page.Runs
-                else -> null
-            }
-        if (!values.isNullOrEmpty())
-            Panel(onTap = target?.let { { ws.go(it) } }) { Metrics(values) }
-        else if (state.error.isBlank()) Caption("正在读取" + sectionName(section))
     }
 }
 

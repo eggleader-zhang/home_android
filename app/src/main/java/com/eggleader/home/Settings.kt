@@ -59,6 +59,7 @@ fun LazyListScope.settings(
             }
         }
     }
+    item { ConnectionSettings(ws) }
     item { UpdatesPanel(ws.updater) }
     if (repo.mobile) {
         item { Notifications(ws) }

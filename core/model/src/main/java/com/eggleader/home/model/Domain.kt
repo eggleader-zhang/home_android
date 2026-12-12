@@ -156,6 +156,7 @@ data class Pending(
     val hash: String = "",
     val goal: Boolean,
     val since: Long = System.currentTimeMillis(),
+    val requestKey: String = java.util.UUID.randomUUID().toString(),
 )
 
 sealed interface Change<out T> {
@@ -166,7 +167,9 @@ sealed interface Change<out T> {
     data class Uncertain(val intent: Pending) : Change<Nothing>
 }
 
-class Fault(val status: Int, override val message: String) : Exception(message)
+class Fault(val status: Int, override val message: String) : Exception(message) {
+    var retrySeconds: Long? = null
+}
 
 fun Throwable.friendly() =
     when (this) {

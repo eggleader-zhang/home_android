@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.*
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.room3.*
 import androidx.sqlite.driver.AndroidSQLiteDriver
+import androidx.sqlite.execSQL
 import com.eggleader.home.model.*
 import java.io.File
 import java.security.KeyStore
@@ -31,8 +32,9 @@ data class PendingAction(
     val hash: String,
     val goal: Boolean,
     val since: Long,
+    @ColumnInfo(defaultValue = "''") val requestKey: String = "",
 ) {
-    fun value() = Pending(type, id, hash, goal, since)
+    fun value() = Pending(type, id, hash, goal, since, requestKey)
 }
 
 @Dao
@@ -60,14 +62,81 @@ interface Cache {
     @Query("DELETE FROM PendingAction") suspend fun reset()
 }
 
-@Database(entities = [Summary::class, PendingAction::class], version = 1, exportSchema = true)
+@Entity(primaryKeys = ["owner", "domain", "item"])
+data class CachedValue(
+    val owner: String,
+    val domain: String,
+    val item: String,
+    val json: String,
+    val fetched: Long,
+)
+
+@Dao
+interface Layers {
+    @Query("SELECT * FROM CachedValue WHERE owner=:owner AND domain=:domain AND item=:item")
+    suspend fun get(owner: String, domain: String, item: String): CachedValue?
+
+    @Query(
+        "SELECT * FROM CachedValue WHERE owner=:owner AND domain=:domain AND item!='@cursor' ORDER BY CAST(item AS INTEGER) DESC LIMIT 100"
+    )
+    suspend fun items(owner: String, domain: String): List<CachedValue>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun save(values: List<CachedValue>)
+
+    @Query("DELETE FROM CachedValue WHERE owner=:owner AND domain=:domain AND item IN (:keys)")
+    suspend fun delete(owner: String, domain: String, keys: List<String>)
+
+    @Transaction
+    suspend fun apply(
+        owner: String,
+        domain: String,
+        values: List<CachedValue>,
+        deleted: List<String>,
+        cursor: String,
+        now: Long,
+    ) {
+        if (deleted.isNotEmpty()) delete(owner, domain, deleted)
+        save(values + CachedValue(owner, domain, "@cursor", cursor, now))
+    }
+
+    @Query("DELETE FROM CachedValue WHERE owner=:owner AND domain=:domain")
+    suspend fun discard(owner: String, domain: String)
+
+    @Query(
+        "DELETE FROM CachedValue WHERE domain!='layout' AND NOT EXISTS (SELECT 1 FROM CachedValue b WHERE CachedValue.owner=b.owner AND CachedValue.domain=b.domain AND b.item='@cursor' AND b.fetched>=:cutoff)"
+    )
+    suspend fun prune(cutoff: Long)
+
+    @Query("DELETE FROM CachedValue") suspend fun clear()
+}
+
+val migrateV1 =
+    object : androidx.room3.migration.Migration(1, 2) {
+        override suspend fun migrate(connection: androidx.sqlite.SQLiteConnection) {
+            connection.execSQL(
+                "ALTER TABLE PendingAction ADD COLUMN requestKey TEXT NOT NULL DEFAULT ''"
+            )
+            connection.execSQL(
+                "CREATE TABLE IF NOT EXISTS CachedValue (owner TEXT NOT NULL, domain TEXT NOT NULL, item TEXT NOT NULL, json TEXT NOT NULL, fetched INTEGER NOT NULL, PRIMARY KEY(owner,domain,item))"
+            )
+        }
+    }
+
+@Database(
+    entities = [Summary::class, PendingAction::class, CachedValue::class],
+    version = 2,
+    exportSchema = true,
+)
 abstract class LocalStore : RoomDatabase() {
     abstract fun records(): Cache
 
+    abstract fun layers(): Layers
+
     companion object {
-        fun open(context: Context) =
-            Room.databaseBuilder<LocalStore>(context.applicationContext, "home.db")
+        fun open(context: Context, name: String = "home.db") =
+            Room.databaseBuilder<LocalStore>(context.applicationContext, name)
                 .setDriver(AndroidSQLiteDriver())
+                .addMigrations(migrateV1)
                 .setQueryCoroutineContext(Dispatchers.IO)
                 .build()
     }
@@ -77,11 +146,13 @@ private val Context.preferences by preferencesDataStore(name = "appearance")
 
 class Preferences(private val context: Context) {
     val appearance = context.preferences.data.map { it[stringPreferencesKey("mode")] ?: "dark" }
+    val routes = context.preferences.data.map { it[stringPreferencesKey("routes")] == "on" }
+    val motion = context.preferences.data.map { it[stringPreferencesKey("motion")] != "off" }
     val design = context.preferences.data.map { it[stringPreferencesKey("style")] ?: "cyberpunk" }
     val lastOrigin = context.preferences.data.map { it[stringPreferencesKey("origin")].orEmpty() }
 
     suspend fun set(key: String, value: String) {
-        require(key in setOf("mode", "style", "origin"))
+        require(key in setOf("mode", "style", "origin", "routes", "motion"))
         context.preferences.edit { it[stringPreferencesKey(key)] = value }
     }
 }

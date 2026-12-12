@@ -56,7 +56,7 @@ internal fun JSONObject.millis(key: String = "updated_at") =
         else -> 0L
     }
 
-private interface Routes {
+internal interface Routes {
     @GET
     suspend fun read(
         @Url path: String,
@@ -68,6 +68,7 @@ private interface Routes {
         @Url path: String,
         @Header("Authorization") auth: String?,
         @Body body: RequestBody,
+        @HeaderMap headers: Map<String, String>,
     ): retrofit2.Response<ResponseBody>
 
     @PUT
@@ -75,6 +76,7 @@ private interface Routes {
         @Url path: String,
         @Header("Authorization") auth: String?,
         @Body body: RequestBody,
+        @HeaderMap headers: Map<String, String>,
     ): retrofit2.Response<ResponseBody>
 
     @DELETE
@@ -117,6 +119,7 @@ class SessionKey(
 class Transport(input: String, base: OkHttpClient = OkHttpClient()) {
     val origin = origin(input)
     var denied: ((String, Int) -> Unit)? = null
+    var renew: (suspend (String) -> String)? = null
     private val root = "$origin/api/v1/"
     private val cookies =
         object : CookieJar {
@@ -137,6 +140,18 @@ class Transport(input: String, base: OkHttpClient = OkHttpClient()) {
                     music?.takeIf { it.matches(url) && it.expiresAt > System.currentTimeMillis() }
                 )
         }
+    internal val anonymous =
+        base
+            .newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(false)
+            .authenticator(Authenticator.NONE)
+            .proxyAuthenticator(Authenticator.NONE)
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .callTimeout(6, TimeUnit.SECONDS)
+            .cookieJar(CookieJar.NO_COOKIES)
+            .build()
     private val client =
         base
             .newBuilder()
@@ -164,8 +179,13 @@ class Transport(input: String, base: OkHttpClient = OkHttpClient()) {
                 chain.proceed(request)
             }
             .build()
-    internal suspend fun downloadRelease(token: String, info: AndroidRelease, file: java.io.File, progress: (Int) -> Unit) =
-        fetchApk(client, origin, token, info, file, progress)
+
+    internal suspend fun downloadRelease(
+        token: String,
+        info: AndroidRelease,
+        file: java.io.File,
+        progress: (Int) -> Unit,
+    ) = fetchApk(client, origin, token, info, file, progress)
 
     val audio: OkHttpClient =
         client
@@ -213,20 +233,27 @@ class Transport(input: String, base: OkHttpClient = OkHttpClient()) {
         method: String = "GET",
         body: RequestBody? = null,
         raw: Boolean = false,
+        retried: Boolean = false,
+        headers: Map<String, String> = emptyMap(),
     ): Any {
         val auth = token?.let { "Bearer $it" }
         val res =
             when (method) {
                 "GET" -> routes.read(path, auth)
-                "POST" -> routes.send(path, auth, body ?: byteArrayOf().toRequestBody())
-                "PUT" -> routes.put(path, auth, body ?: byteArrayOf().toRequestBody())
+                "POST" -> routes.send(path, auth, body ?: byteArrayOf().toRequestBody(), headers)
+                "PUT" -> routes.put(path, auth, body ?: byteArrayOf().toRequestBody(), headers)
                 "DELETE" -> routes.delete(path, auth)
                 else -> error("不支持的方法")
             }
         if (!res.isSuccessful) {
             res.errorBody()?.close()
+            if (token != null && res.code() == 401 && method == "GET" && !retried) {
+                val fresh = renew?.invoke(token)
+                if (fresh != null) return request(path, fresh, raw = raw, retried = true)
+            }
             if (token != null && res.code() in setOf(401, 403)) denied?.invoke(token, res.code())
-            throw error(res.code())
+            val retry = res.headers()["Retry-After"]?.toLongOrNull()
+            throw error(res.code()).apply { retrySeconds = retry }
         }
         if (res.code() == 204) return JSONObject.NULL
         val content =
@@ -242,19 +269,51 @@ class Transport(input: String, base: OkHttpClient = OkHttpClient()) {
 
     private fun JSONObject.body() = toString().toRequestBody("application/json".toMediaType())
 
-    internal suspend fun read(path: String, token: String) = request(path, token)
+    internal suspend fun read(path: String, token: String): Any {
+        var attempt = 0
+        while (true) {
+            try {
+                return request(path, token)
+            } catch (e: Exception) {
+                val wait =
+                    when {
+                        e is Fault && e.status == 429 ->
+                            (e.retrySeconds?.takeIf { it in 1..10 } ?: throw e) * 1000L
+                        e is Fault && e.status in setOf(502, 503, 504) -> 400L shl attempt
+                        e is IOException &&
+                            e !is javax.net.ssl.SSLException &&
+                            e !is java.net.ProtocolException -> 400L shl attempt
+                        else -> throw e
+                    }
+                if (++attempt > 2) throw e
+                kotlinx.coroutines.delay(wait)
+            }
+        }
+    }
 
     internal suspend fun mutate(
         path: String,
         token: String,
         method: String,
         json: JSONObject? = null,
-    ) = request(path, token, method, json?.body())
+        headers: Map<String, String> = emptyMap(),
+    ) = request(path, token, method, json?.body(), headers = headers)
+
+    @Volatile private var options = JSONObject()
+
+    fun has(feature: String) = (options.optJSONObject("features")?.optInt(feature, 0) ?: 0) > 0
+
+    val instance
+        get() = options.str("instance_id").takeIf { it.matches(Regex("[a-f0-9]{64}")) } ?: origin
+
+    val routeKey
+        get() = options.str("route_key")
 
     suspend fun capabilities(): Boolean? =
         try {
             val data = request("mobile/capabilities") as JSONObject
             if (data.getInt("version") != 1) throw Fault(0, "移动接口版本不兼容，请更新应用")
+            options = data
             data.getBoolean("unified_push")
         } catch (e: Fault) {
             if (e.status == 404) null else throw e

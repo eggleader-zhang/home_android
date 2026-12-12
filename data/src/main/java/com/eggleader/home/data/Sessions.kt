@@ -27,7 +27,8 @@ class Sessions(
 ) {
     private val app = context.applicationContext
     private val vault = Vault(app)
-    private val records by lazy { LocalStore.open(app).records() }
+    private val database by lazy { LocalStore.open(app) }
+    private val records by lazy { database.records() }
     private val lifecycle = Mutex()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val state = MutableStateFlow<Gate>(Gate.Checking)
@@ -80,6 +81,7 @@ class Sessions(
             lifecycle.withLock {
                 if (state.value is Gate.Open || state.value is Gate.SignedOut)
                     return@withLock current
+                var pinned = ""
                 val auth =
                     try {
                         val value =
@@ -88,6 +90,7 @@ class Sessions(
                                     state.value = Gate.SignedOut()
                                     return@withLock null
                                 }
+                        pinned = value.optString("instance", "")
                         if (value.optBoolean("rotating")) throw Fault(401, "登录更新被中断")
                         Identity(
                             connect(value.getString("origin")),
@@ -101,7 +104,11 @@ class Sessions(
                         return@withLock null
                     }
                 try {
+                    auth.client.capabilities()
+                    if (pinned.isNotBlank() && pinned != auth.client.instance)
+                        throw Fault(0, "家庭实例的签名已变化，核实地址后请重新登录")
                     val account = auth.api.account()
+                    if (pinned.isBlank()) auth.store()
                     if (account.id != auth.uid) throw Fault(401, "账号已变更")
                     publish(auth, account)
                 } catch (e: CancellationException) {
@@ -129,47 +136,57 @@ class Sessions(
             vault.save(
                 key.encode()
                     .put("origin", client.origin)
+                    .put("instance", client.instance.takeUnless { it == client.origin } ?: "")
                     .put("user", uid)
                     .put("push", push)
                     .put("generation", generation)
                     .put("rotating", rotating)
             )
 
-        val api =
-            HomeApi(client) {
-                withContext(Dispatchers.IO) {
-                    lock.withLock {
-                        if (closed) throw CancellationException("会话已关闭")
-                        if (key.mobile && key.expiresAt <= System.currentTimeMillis() / 1000 + 60) {
-                            if (
-                                app.getSystemService(android.net.ConnectivityManager::class.java)
-                                    .activeNetwork == null
-                            )
-                                throw java.io.IOException("无可用网络")
-                            // An interrupted refresh may already have consumed its secret. Never
-                            // replay it.
-                            withContext(NonCancellable) {
-                                try {
-                                    store(rotating = true)
-                                    val next = client.refresh(key.refresh)
-                                    require(next.sid == key.sid && next.refresh.isNotBlank())
-                                    key = next
-                                    store()
-                                } catch (e: Exception) {
-                                    closed = true
-                                    scope.launch { expire(this@Identity) }
-                                    throw Fault(401, "登录已过期，请重新登录")
-                                }
+        init {
+            if (key.mobile) client.renew = { failed -> access(failed) }
+        }
+
+        val api = HomeApi(client) { access() }
+
+        private suspend fun access(failed: String? = null): String =
+            withContext(Dispatchers.IO) {
+                lock.withLock {
+                    if (closed) throw CancellationException("会话已关闭")
+                    if (
+                        key.mobile &&
+                            (key.access == failed ||
+                                key.expiresAt <= System.currentTimeMillis() / 1000 + 60)
+                    ) {
+                        if (
+                            app.getSystemService(android.net.ConnectivityManager::class.java)
+                                .activeNetwork == null
+                        )
+                            throw java.io.IOException("无可用网络")
+                        // An interrupted refresh may already have consumed its secret. Never
+                        // replay it.
+                        withContext(NonCancellable) {
+                            try {
+                                store(rotating = true)
+                                val next = client.refresh(key.refresh)
+                                require(next.sid == key.sid && next.refresh.isNotBlank())
+                                key = next
+                                store()
+                            } catch (e: Exception) {
+                                closed = true
+                                scope.launch { expire(this@Identity) }
+                                throw Fault(401, "登录已过期，请重新登录")
                             }
                         }
-                        key.access
                     }
+                    key.access
                 }
             }
 
         suspend fun stop() = lock.withLock {
             closed = true
             client.denied = null
+            client.renew = null
             client.clear()
         }
     }
@@ -187,6 +204,7 @@ class Sessions(
                 auth.push,
                 auth.generation,
                 records,
+                database.layers(),
             )
         auth.client.denied = { token, status ->
             if (auth.key.access == token && current === repo)
@@ -269,6 +287,7 @@ class Sessions(
             runCatching {
                 records.clear()
                 records.reset()
+                database.layers().clear()
             }
             onClosed(repo?.sid.orEmpty())
             if (ready) state.value = Gate.SignedOut(reason)

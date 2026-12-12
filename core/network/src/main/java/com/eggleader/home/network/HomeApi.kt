@@ -90,6 +90,9 @@ internal fun decodeEvent(type: String?, data: JSONObject): Live? =
     }
 
 class HomeApi(val transport: Transport, private val authorize: suspend () -> String) {
+    val paths = TrustedPaths(transport, authorize)
+    val sync = SyncApi(transport, authorize)
+
     private suspend fun get(path: String) = transport.read(path, authorize()) as JSONObject
 
     private suspend fun list(path: String) =
@@ -126,7 +129,7 @@ class HomeApi(val transport: Transport, private val authorize: suspend () -> Str
     }
 
     suspend fun attention(): Attention {
-        val src = get("dashboard/attention")
+        val src = paths.summary("attention")
         return Attention(
             src.rows().map {
                 Alert(
@@ -145,7 +148,7 @@ class HomeApi(val transport: Transport, private val authorize: suspend () -> Str
 
     suspend fun metrics(section: String): List<Metric> {
         require(section in listOf("ai-hub", "sites-ops", "downloads", "docker", "media", "tasks"))
-        val v = get("dashboard/$section")
+        val v = paths.summary(section)
         val note = if (v.optBoolean("partial")) "部分来源不可用" else stamp(v.millis())
         return when (section) {
             "ai-hub" ->
@@ -250,9 +253,13 @@ class HomeApi(val transport: Transport, private val authorize: suspend () -> Str
 
     suspend fun tracking(id: Long) = get("media-discovery/subscriptions/$id/tracking").tracking()
 
-    suspend fun updateTracking(current: Tracking, enabled: Boolean): Tracking {
+    suspend fun updateTracking(current: Tracking, enabled: Boolean, key: String = ""): Tracking {
         require(!current.archived && current.enabled != enabled)
         val body = JSONObject().put("expected_state", current.fingerprint).put("enabled", enabled)
+        if (key.isNotEmpty() && transport.has("operations")) {
+            sync.submit(key, "mobile/subscriptions/${current.id}/tracking", "PUT", body)
+            return tracking(current.id)
+        }
         return (write("media-discovery/subscriptions/${current.id}/tracking", body) as JSONObject)
             .tracking()
     }
@@ -284,9 +291,18 @@ class HomeApi(val transport: Transport, private val authorize: suspend () -> Str
             )
         }
 
-    suspend fun controlTorrent(row: Torrent, pause: Boolean) {
+    suspend fun controlTorrent(row: Torrent, pause: Boolean, key: String = "") {
         require(!row.protected && row.hash.matches(Regex("[0-9a-fA-F]{40}|[0-9a-fA-F]{64}")))
         val action = if (pause) "pause" else "resume"
+        if (key.isNotEmpty() && transport.has("operations")) {
+            sync.submit(
+                key,
+                "mobile/downloaders/${row.server}/$action",
+                "POST",
+                JSONObject().put("hashes", JSONArray().put(row.hash)),
+            )
+            return
+        }
         write(
             "qbittorrent/${row.server}/torrents/$action",
             JSONObject().put("hashes", JSONArray().put(row.hash)),
@@ -371,7 +387,8 @@ class HomeApi(val transport: Transport, private val authorize: suspend () -> Str
     }
 
     private fun JSONObject.memberInfo(): Link {
-        val active = rows("groups").filter { it.optBoolean("is_active", true) && it.optBoolean("is_system") }
+        val active =
+            rows("groups").filter { it.optBoolean("is_active", true) && it.optBoolean("is_system") }
         val role =
             when {
                 optBoolean("is_superuser") || active.any { it.str("role") == "ADMIN" } -> "管理员"

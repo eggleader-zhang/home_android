@@ -23,11 +23,17 @@ import com.eggleader.home.model.*
 
 @Composable
 private fun Search(ws: Workspace, route: Screen, placeholder: String) {
-    var value by remember(route.query) { mutableStateOf(route.query) }
+    var value by remember(route.page, route.id, route.library) { mutableStateOf(route.query) }
+    LaunchedEffect(value) {
+        if (value.trim() != route.query) {
+            kotlinx.coroutines.delay(300)
+            ws.query(value)
+        }
+    }
     val focus = LocalFocusManager.current
     fun submit() {
         focus.clearFocus()
-        ws.navigate(route.copy(query = value.trim()))
+        ws.query(value)
     }
     OutlinedTextField(
         value,

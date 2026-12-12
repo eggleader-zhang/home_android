@@ -6,8 +6,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 /**
- * One outstanding mutation per resource and login generation. The marker never contains credentials or a replayable
- * request.
+ * One outstanding mutation per resource and login generation. The marker never contains credentials
+ * or a replayable request.
  */
 class Operations(
     private val owner: String,
@@ -25,10 +25,12 @@ class Operations(
         try {
             ensureCurrent()
             val resource = key(p)
-            db.pending(owner).firstOrNull { key(it.value()) == resource }?.let {
-                return Change.Uncertain(it.value())
-            }
-            db.start(PendingAction(resource, p.type, p.id, p.hash, p.goal, p.since))
+            db.pending(owner)
+                .firstOrNull { key(it.value()) == resource }
+                ?.let {
+                    return Change.Uncertain(it.value())
+                }
+            db.start(PendingAction(resource, p.type, p.id, p.hash, p.goal, p.since, p.requestKey))
             return try {
                 ensureCurrent()
                 val result = write()
@@ -56,7 +58,8 @@ class Operations(
                 read(row.value())
             } catch (e: Fault) {
                 when (e.status) {
-                    404, 410 -> "资源已不存在或不可见，未重发操作"
+                    404,
+                    410 -> "资源已不存在或不可见，未重发操作"
                     403 -> "当前权限无法查看该资源，未重发操作"
                     else -> throw e
                 }

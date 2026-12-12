@@ -25,3 +25,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "Home Android"
 include(":app", ":core:model", ":core:network", ":data")
+include(":feature:dashboard")
