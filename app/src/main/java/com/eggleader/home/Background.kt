@@ -61,6 +61,11 @@ open class HomeApp : Application() {
     private val prefs by lazy { getSharedPreferences("background", MODE_PRIVATE) }
     val optedIn by lazy { MutableStateFlow(prefs.getBoolean("notify", false)) }
     val pushStatus by lazy { MutableStateFlow(prefs.getString("delivery", "").orEmpty()) }
+
+    internal open fun screenProtected() =
+        getSystemService(KeyguardManager::class.java)?.isDeviceSecure == true
+
+    internal val localMusic by lazy { OfflineMusic(this) }
     val player by lazy { Playback(this) }
 
     protected open fun transport(url: String) = Transport(url)
@@ -78,6 +83,7 @@ open class HomeApp : Application() {
             work().cancelUniqueWork(IMMEDIATE)
             notifyService().cancel(ALERT_ID)
             io.launch(Dispatchers.Main.immediate) { player.clear() }
+            localMusic.destroy()
             HomeWidget.draw(this, null)
         }
     }

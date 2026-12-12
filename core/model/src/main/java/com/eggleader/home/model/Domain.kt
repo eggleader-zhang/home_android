@@ -101,6 +101,9 @@ data class Song(
     val artist: String,
     val album: String,
     val duration: Long,
+    val artwork: String = "",
+    val version: String = "",
+    val offline: Boolean = false,
 )
 
 data class Torrent(

@@ -40,6 +40,12 @@ internal constructor(
     override val origin
         get() = api.transport.origin
 
+    val instance
+        get() = api.transport.instance
+
+    val signingKey
+        get() = api.transport.routeKey
+
     override val audio
         get() = api.transport.audio
 

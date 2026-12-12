@@ -248,6 +248,7 @@ fun Shell(ws: Workspace, mode: String, design: String, logout: () -> Unit) {
                     IconButton(ws::back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回") }
                     Text(
                         when {
+                            page == Page.Music && ws.studio.top != null -> ws.studio.top!!.name
                             page == Page.Films -> ws.cinema.current?.kind ?: page.label
                             route.id != null && page == Page.Library -> "追踪详情"
                             route.id != null && page == Page.Runs -> "入库详情"
@@ -296,6 +297,7 @@ fun Shell(ws: Workspace, mode: String, design: String, logout: () -> Unit) {
                             selected = page == tab,
                             onClick = {
                                 if (page == Page.Films && tab == page) ws.cinema.home()
+                                if (page == Page.Music && tab == page) ws.studio.home()
                                 ws.go(tab)
                             },
                             label = { Text(tab.label) },
@@ -316,7 +318,11 @@ fun Shell(ws: Workspace, mode: String, design: String, logout: () -> Unit) {
             Modifier.fillMaxSize().padding(insets).imePadding(),
             contentAlignment = Alignment.TopCenter,
         ) {
-            if (page == Page.Films)
+            if (page == Page.Music && ws.repo.supports("music"))
+                Box(Modifier.widthIn(max = 920.dp).fillMaxSize().padding(horizontal = 16.dp)) {
+                    com.eggleader.home.music.MusicScreen(ws.studio)
+                }
+            else if (page == Page.Films)
                 Column(Modifier.widthIn(max = 920.dp).fillMaxSize().padding(horizontal = 16.dp)) {
                     if (pending != null) OutlinedButton(ws::reconcile) { Text("有未确认的操作 · 核对状态") }
                     com.eggleader.home.media.CinemaScreen(ws.cinema)

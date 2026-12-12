@@ -79,10 +79,19 @@ internal interface Routes {
         @HeaderMap headers: Map<String, String>,
     ): retrofit2.Response<ResponseBody>
 
+    @PATCH
+    suspend fun patch(
+        @Url path: String,
+        @Header("Authorization") auth: String?,
+        @Body body: RequestBody,
+        @HeaderMap headers: Map<String, String>,
+    ): retrofit2.Response<ResponseBody>
+
     @DELETE
     suspend fun delete(
         @Url path: String,
         @Header("Authorization") auth: String?,
+        @HeaderMap headers: Map<String, String>,
     ): retrofit2.Response<ResponseBody>
 }
 
@@ -160,6 +169,11 @@ class Transport(input: String, base: OkHttpClient = OkHttpClient()) {
             .retryOnConnectionFailure(false)
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(25, TimeUnit.SECONDS)
+            .addInterceptor { chain ->
+                if (chain.request().url.encodedPath == "/api/v1/mobile/music/offline-grants")
+                    chain.withReadTimeout(95, TimeUnit.SECONDS).proceed(chain.request())
+                else chain.proceed(chain.request())
+            }
             .writeTimeout(20, TimeUnit.SECONDS)
             .cookieJar(cookies)
             .addInterceptor { chain ->
@@ -242,7 +256,8 @@ class Transport(input: String, base: OkHttpClient = OkHttpClient()) {
                 "GET" -> routes.read(path, auth)
                 "POST" -> routes.send(path, auth, body ?: byteArrayOf().toRequestBody(), headers)
                 "PUT" -> routes.put(path, auth, body ?: byteArrayOf().toRequestBody(), headers)
-                "DELETE" -> routes.delete(path, auth)
+                "PATCH" -> routes.patch(path, auth, requireNotNull(body), headers)
+                "DELETE" -> routes.delete(path, auth, headers)
                 else -> error("不支持的方法")
             }
         if (!res.isSuccessful) {

@@ -132,7 +132,13 @@ object ArtCache {
 }
 
 @Composable
-fun Artwork(family: Family, path: String, modifier: Modifier = Modifier, version: String = "") {
+fun Artwork(
+    family: Family,
+    path: String,
+    modifier: Modifier = Modifier,
+    version: String = "",
+    color: ((Int) -> Unit)? = null,
+) {
     val app = LocalContext.current.applicationContext
     val image by
         produceState<Bitmap?>(null, family, path, version) {
@@ -143,6 +149,9 @@ fun Artwork(family: Family, path: String, modifier: Modifier = Modifier, version
                 throw e
             } catch (_: Exception) {}
         }
+    LaunchedEffect(image) {
+        image?.let { b -> color?.invoke(b.getPixel(b.width / 2, b.height / 2)) }
+    }
     Box(
         modifier
             .clip(MaterialTheme.shapes.medium)

@@ -49,8 +49,14 @@ internal constructor(
     }
 
     suspend fun write(path: String, body: JSONObject, verb: String): JSONObject {
-        require(mutations.matches(path) && verb in setOf("PUT", "POST", "DELETE"))
-        return transport.mutate(path, authorize(), verb, body) as? JSONObject ?: JSONObject()
+        require(mutations.matches(path) && verb in setOf("PUT", "POST", "DELETE", "PATCH"))
+        val playlist = path.matches(Regex("mobile/music/playlists/[a-f0-9]{32}"))
+        require(verb != "PATCH" || playlist)
+        val revision = if (playlist) body.getLong("revision") else null
+        val headers = if (revision != null) mapOf("If-Match" to "\"$revision\"") else emptyMap()
+        val data = if (playlist) JSONObject(body.toString()).apply { remove("revision") } else body
+        return transport.mutate(path, authorize(), verb, data, headers) as? JSONObject
+            ?: JSONObject()
     }
 
     suspend fun command(key: String, path: String, body: JSONObject, verb: String): JSONObject {

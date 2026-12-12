@@ -41,6 +41,7 @@ dependencies {
     implementation(project(":domain"))
     implementation(project(":core:network"))
     implementation(project(":data"))
+    implementation(project(":feature:music"))
     implementation(project(":feature:media"))
     implementation(project(":core:designsystem"))
     implementation(project(":feature:dashboard"))

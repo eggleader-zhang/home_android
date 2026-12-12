@@ -27,6 +27,8 @@ class HomeModel(application: Application) : AndroidViewModel(application) {
                     val ws = Workspace(app, gate.repository, viewModelScope)
                     work.value = ws
                     app.schedule(gate.repository)
+                    app.localMusic.attach(gate.repository)
+                    app.player.restore(gate.repository)
                     if (openInbox) ws.go(Page.Inbox)
                     openInbox = false
                 } else if (gate is Gate.SignedOut) {
@@ -74,6 +76,7 @@ class HomeModel(application: Application) : AndroidViewModel(application) {
             auth.verify(ws.repo)
             if (work.value === ws) {
                 if (app.optedIn.value) app.wake()
+                app.localMusic.verify()
                 ws.load()
             }
         }
@@ -123,10 +126,11 @@ class Workspace(val app: HomeApp, val repo: Repository, parent: CoroutineScope) 
                     reconcile()
                 }
             },
-            { if (app.player.state.value.playing) app.player.toggle() },
+            { app.player.pause() },
             { navigate(Screen(Page.Library, id = it)) },
             { navigate(Screen(Page.Runs, id = it)) },
         )
+    val studio = com.eggleader.home.music.Studio(repo, app.player, scope) { feedback.value = it }
     val updater = Updates(app, repo, scope)
     private val stack = mutableListOf<Screen>()
     val screen = MutableStateFlow(Screen())
@@ -182,6 +186,10 @@ class Workspace(val app: HomeApp, val repo: Repository, parent: CoroutineScope) 
     }
 
     fun back() {
+        if (screen.value.page == Page.Music && (studio.full || studio.top != null)) {
+            studio.back()
+            return
+        }
         if (screen.value.page == Page.Films && cinema.current != null) {
             cinema.back()
             return
@@ -198,6 +206,10 @@ class Workspace(val app: HomeApp, val repo: Repository, parent: CoroutineScope) 
         val ticket = ++revision
         job?.cancel()
         if (!repo.maySee(target.page) || !current) return
+        if (target.page == Page.Music && repo.supports("music")) {
+            studio.reload()
+            return
+        }
         if (target.page == Page.Films) {
             cinema.reload()
             return

@@ -11,6 +11,7 @@ import com.eggleader.home.data.Gate
 import com.eggleader.home.data.Sessions
 import com.eggleader.home.model.Attention
 import com.eggleader.home.model.Snapshot
+import com.eggleader.home.music.song
 import com.eggleader.home.network.Transport
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -31,6 +32,8 @@ class HomeRunner : AndroidJUnitRunner() {
 }
 
 class TestApp : HomeApp() {
+    override fun screenProtected() = true
+
     lateinit var client: OkHttpClient
 
     override fun transport(url: String) = Transport(url, client)
@@ -74,6 +77,17 @@ class HomeTest {
     @Volatile private var nickname = "小麦"
     @Volatile private var layouts = false
     @Volatile private var films = false
+    @Volatile private var sound = false
+    @Volatile private var allowedOffline = true
+    @Volatile private var patchCount = 0
+    private val signer by lazy {
+        java.security.KeyPairGenerator.getInstance("EC")
+            .apply { initialize(java.security.spec.ECGenParameterSpec("secp256r1")) }
+            .generateKeyPair()
+    }
+    private val testSong =
+        """{"id":"5","server_id":1,"title":"测试音轨","artist":"合成音频","duration":25,"size":400044,"version":"${"c".repeat(64)}","offline":true}"""
+    private val songs = """{"items":[$testSong]}"""
     private val videoReads = AtomicInteger()
     private val siteSearches = AtomicInteger()
     @Volatile private var sentScope = ""
@@ -120,7 +134,7 @@ class HomeTest {
                     val path = request.requestUrl!!.encodedPath.removePrefix("/api/v1/")
                     if (path == "mobile/capabilities")
                         return ok(
-                            """{"version":1,"unified_push":false,"features":{"media":${if(films)1 else 0},"video":${if(films)1 else 0},"calendar":${if(films)1 else 0},"layout":${if(layouts)1 else 0}}}"""
+                            """{"version":1,"unified_push":false,"instance_id":"${digest(signer.public.encoded)}","route_key":"${encoded(signer.public.encoded)}","features":{"music":${if(sound)1 else 0},"offline_music":${if(sound)1 else 0},"media":${if(films)1 else 0},"video":${if(films)1 else 0},"calendar":${if(films)1 else 0},"layout":${if(layouts)1 else 0}}}"""
                         )
                     if (path == "mobile/sessions" && request.method == "POST") {
                         return if ("second_factor=123456" in request.body.readUtf8()) token(true)
@@ -317,12 +331,68 @@ class HomeTest {
                                 """{"items":[{"id":1,"category":"media_workflow_failed","title":"入库提醒","target":"workflow","target_id":1,"read":false}],"has_more":false}"""
                             )
                         "mobile/inbox/1/read" -> ok("""{"read":true}""")
+                        "mobile/music/history",
+                        "mobile/music/favorites" -> ok(songs)
+                        "mobile/music/tracks/1/5" -> ok(testSong)
+                        "mobile/music/playlists" ->
+                            ok(
+                                """{"items":[{"id":"${"a".repeat(32)}","name":"周末歌单","count":1,"revision":1}]}"""
+                            )
+                        "mobile/music/playlists/${"a".repeat(32)}" -> {
+                            if (request.method == "PATCH") {
+                                if (request.getHeader("If-Match") != "\"1\"")
+                                    return MockResponse().setResponseCode(400)
+                                patchCount++
+                                MockResponse().setResponseCode(412)
+                            } else
+                                ok(
+                                    """{"id":"${"a".repeat(32)}","name":"周末歌单","revision":${1+patchCount},"count":1,"items":[{"entry":"${"b".repeat(32)}","server_id":1,"id":"5","title":"测试音轨","duration":25}]}"""
+                                )
+                        }
+                        "mobile/music/servers/1/tracks/5/lyrics" ->
+                            ok("""{"lines":[{"ms":0,"text":"合成测试行"}]}""")
+                        "mobile/music/offline-check" ->
+                            ok(
+                                if (allowedOffline) """{"valid":["${"c".repeat(64)}"]}"""
+                                else """{"valid":[]}"""
+                            )
+                        "mobile/music/offline-grants" -> {
+                            val grant = org.json.JSONObject(request.body.readUtf8())
+                            val bytes = silence().readByteArray()
+                            val now = System.currentTimeMillis() / 1000
+                            val body =
+                                org.json
+                                    .JSONObject()
+                                    .put("instance", digest(signer.public.encoded))
+                                    .put("kind", "music")
+                                    .put("user", 1)
+                                    .put("server", 1)
+                                    .put("track", "5")
+                                    .put("nonce", grant.getString("nonce"))
+                                    .put("version", grant.getString("version"))
+                                    .put("device", grant.getString("public_key"))
+                                    .put("size", bytes.size)
+                                    .put("sha256", digest(bytes))
+                                    .put("issued", now)
+                                    .put("expires", now + 72 * 3600)
+                                    .toString()
+                                    .toByteArray()
+                            val signature =
+                                java.security.Signature.getInstance("SHA256withECDSA").run {
+                                    initSign(signer.private)
+                                    update(body)
+                                    sign()
+                                }
+                            ok(
+                                """{"payload":"${encoded(body)}","signature":"${encoded(signature)}"}"""
+                            )
+                        }
                         "music/servers" -> ok("""{"items":[{"id":1,"name":"家庭乐库"}]}""")
                         "music/servers/1/libraries" ->
                             ok("""{"items":[{"id":"2","name":"我的专辑"}]}""")
                         "music/servers/1/libraries/2/items" ->
                             ok(
-                                """{"items":[{"id":"5","title":"测试音轨","artist":"合成音频","duration":25}],"has_more":false}"""
+                                """{"items":[{"id":"5","server_id":1,"title":"测试音轨","artist":"合成音频","duration":25}],"has_more":false}"""
                             )
                         "music/session" -> {
                             issuedMusic = true
@@ -610,6 +680,109 @@ class HomeTest {
         }
         home.enable(home.sessions.current!!, false)
         ui.waitUntil(3000) { manager.activeNotifications.none { it.id == 6 } }
+    }
+
+    @Test
+    fun musicConflictShowsRemoteVersionAndDoesNotRetry() {
+        sound = true
+        signIn()
+        tap("音乐")
+        tap("歌单")
+        scrollTap("周末歌单")
+        scrollTap("改名")
+        ui.onAllNodes(hasSetTextAction()).onFirst().performTextReplacement("新名字")
+        tap("保存")
+        waitFor("歌单已被其他设备修改")
+        assertEquals(1, patchCount)
+        tap("查看线上歌单")
+        waitFor("版本 2")
+        assertEquals(1, patchCount)
+    }
+
+    @Test
+    fun browserAndPhoneShareSessionAndQueue() {
+        sound = true
+        signIn()
+        val home = app
+        tap("音乐")
+        waitFor("继续收听")
+        ui.waitUntil(10000) {
+            ui.onAllNodesWithContentDescription("播放测试音轨").fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.onAllNodesWithContentDescription("播放测试音轨").onFirst().performClick()
+        ui.waitUntil(10000) { home.player.state.value.playing && tracks.get() > 0 }
+        val access = ui.runOnIdle {
+            val token =
+                androidx.media3.session.SessionToken(
+                    home,
+                    android.content.ComponentName(home, PlaybackService::class.java),
+                )
+            androidx.media3.session.MediaBrowser.Builder(home, token).buildAsync()
+        }
+        val browser = access.get(10, TimeUnit.SECONDS)
+        try {
+            val root =
+                ui.runOnIdle { browser.getLibraryRoot(null) }.get(10, TimeUnit.SECONDS).value!!
+            val items =
+                ui.runOnIdle { browser.getChildren(root.mediaId, 0, 10, null) }
+                    .get(10, TimeUnit.SECONDS)
+                    .value!!
+            assertEquals(listOf("recent", "favorites", "mix"), items.map { it.mediaId })
+            val hits =
+                ui.runOnIdle { browser.getChildren("favorites", 0, 10, null) }
+                    .get(10, TimeUnit.SECONDS)
+                    .value!!
+            assertEquals("track-1-5", hits.single().mediaId)
+            assertNull(hits.single().localConfiguration)
+            ui.runOnIdle { browser.pause() }
+            ui.waitUntil(5000) { !home.player.state.value.playing }
+            ui.runOnIdle { browser.play() }
+            ui.waitUntil(5000) { home.player.state.value.playing }
+            ui.runOnIdle { home.player.add(home.player.state.value.song!!, true) }
+            ui.waitUntil(5000) { home.player.state.value.queue.size == 2 }
+            ui.runOnIdle {
+                home.player.move(0, 1)
+                home.player.mode(2)
+                home.player.timer(15)
+            }
+            ui.waitUntil(5000) {
+                home.player.state.value.mode == 2 && home.player.state.value.sleep.isNotEmpty()
+            }
+        } finally {
+            ui.runOnIdle { browser.release() }
+        }
+    }
+
+    @Test
+    fun encryptedMusicChecksGrantAndRevocation() {
+        sound = true
+        signIn()
+        val home = app
+        val music = home.localMusic
+        ui.waitUntil(10000) { music.cache.value.secure }
+        music.wifi(false)
+        ui.waitUntil(5000) { !music.cache.value.wifi }
+        val item = org.json.JSONObject(testSong)
+        val song = item.song()
+        val repo = home.sessions.current!!
+        val plan = runBlocking { music.preview(repo, listOf(song), "单曲") }
+        assertTrue(plan.fits)
+        music.save(repo, plan)
+        ui.waitUntil(25000) { !music.cache.value.busy }
+        val ready = music.cache.value.songs.single()
+        assertTrue(music.cache.value.message, ready.ready)
+        val count = tracks.get()
+        assertEquals(1, count)
+        ui.runOnIdle { home.player.play(listOf(ready.song), 0) }
+        ui.waitUntil(12000) {
+            home.player.state.value.playing && home.player.state.value.position > 0
+        }
+        assertEquals(count, tracks.get())
+        allowedOffline = false
+        music.verify()
+        ui.waitUntil(10000) {
+            music.cache.value.songs.isEmpty() && !home.player.state.value.playing
+        }
     }
 
     @Test

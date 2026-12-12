@@ -65,6 +65,7 @@ class MainActivity : ComponentActivity() {
                                 Brand()
                                 Text("需要验证身份", style = MaterialTheme.typography.headlineSmall)
                                 Caption(state.reason)
+                                OfflineGate(model.app)
                                 Button(model::retry) { Text("重新连接") }
                                 TextButton(model::logout) { Text("清除本机登录") }
                             }

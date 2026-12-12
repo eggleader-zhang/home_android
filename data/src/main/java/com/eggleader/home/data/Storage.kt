@@ -157,10 +157,14 @@ class Preferences(private val context: Context) {
     }
 }
 
-class Vault(context: Context) {
-    private val path = File(context.noBackupFilesDir, "current.session")
+class Vault(context: Context, private val slot: String = "session") {
+    init {
+        require(slot.matches(Regex("[a-z0-9.-]+")))
+    }
+
+    private val path = File(context.noBackupFilesDir, "current.$slot")
     private val file = AtomicFile(path)
-    private val keyName = "eggleader.home.session.v1"
+    private val keyName = "eggleader.home.$slot.v1"
     private val store
         get() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
