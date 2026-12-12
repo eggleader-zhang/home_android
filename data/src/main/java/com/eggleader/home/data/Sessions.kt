@@ -4,23 +4,26 @@ import android.content.Context
 import android.os.Build
 import com.eggleader.home.model.*
 import com.eggleader.home.network.*
+import java.util.UUID
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import java.util.UUID
 
 sealed interface Gate {
     data object Checking : Gate
+
     data class Locked(val reason: String) : Gate
+
     data class SignedOut(val reason: String = "") : Gate
+
     class Open(val repository: Repository) : Gate
 }
 
 class Sessions(
     context: Context,
     private val connect: (String) -> Transport = { Transport(it) },
-    private val onClosed: (String) -> Unit = {}
+    private val onClosed: (String) -> Unit = {},
 ) {
     private val app = context.applicationContext
     private val vault = Vault(app)
@@ -30,160 +33,236 @@ class Sessions(
     private val state = MutableStateFlow<Gate>(Gate.Checking)
     val gate = state.asStateFlow()
     val preferences = Preferences(app)
-    val current get() = (gate.value as? Gate.Open)?.repository
+    val current
+        get() = (gate.value as? Gate.Open)?.repository
 
-    suspend fun login(url:String,user:String,password:String,factor:String): Boolean = withContext(Dispatchers.IO) {
-        lifecycle.withLock {
-            check(state.value is Gate.SignedOut)
-            val client = connect(url)
-            val capability = client.capabilities()
-            val key = client.login(capability!=null,app.installation(),Build.MODEL,user,password,factor)
-                ?: return@withLock false
-            try {
-                if (key.mobile != (capability!=null)) throw Fault(0,"登录协议与服务能力不符")
-                val account = HomeApi(client) { key.access }.account()
-                preferences.set("origin",client.origin)
-                val auth = Identity(client,key,account.id,capability==true,UUID.randomUUID().toString())
-                auth.store()
-                publish(auth,account)
-                true
-            } catch (e:Exception) {
-                client.clear()
-                throw e
-            }
-        }
-    }
-
-    // Used by the UI, push receiver and WorkManager. A cold process must validate before publishing.
-    suspend fun restore(): Repository? = withContext(Dispatchers.IO) {
-        lifecycle.withLock {
-            if(state.value is Gate.Open || state.value is Gate.SignedOut) return@withLock current
-            val auth = try {
-                val value = vault.load() ?: run {
-                    state.value=Gate.SignedOut()
-                    return@withLock null
+    suspend fun login(url: String, user: String, password: String, factor: String): Boolean =
+        withContext(Dispatchers.IO) {
+            lifecycle.withLock {
+                check(state.value is Gate.SignedOut)
+                val client = connect(url)
+                val capability = client.capabilities()
+                val key =
+                    client.login(
+                        capability != null,
+                        app.installation(),
+                        Build.MODEL,
+                        user,
+                        password,
+                        factor,
+                    ) ?: return@withLock false
+                try {
+                    if (key.mobile != (capability != null)) throw Fault(0, "登录协议与服务能力不符")
+                    val account = HomeApi(client) { key.access }.account()
+                    preferences.set("origin", client.origin)
+                    val auth =
+                        Identity(
+                            client,
+                            key,
+                            account.id,
+                            capability == true,
+                            UUID.randomUUID().toString(),
+                        )
+                    auth.store()
+                    publish(auth, account)
+                    true
+                } catch (e: Exception) {
+                    client.clear()
+                    throw e
                 }
-                if (value.optBoolean("rotating")) throw Fault(401,"登录更新被中断")
-                Identity(connect(value.getString("origin")),SessionKey.from(value),value.getLong("user"),
-                    value.getBoolean("push"),value.getString("generation"))
-            } catch (e:Exception) {
-                forget("请重新登录")
-                return@withLock null
             }
-            try {
-                val account = auth.api.account()
-                if(account.id!=auth.uid) throw Fault(401,"账号已变更")
-                publish(auth,account)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e:Exception) {
-                auth.client.clear()
-                if (e is Fault && e.status in setOf(401,403)) forget("登录已过期，请重新登录")
-                else state.value=Gate.Locked(e.friendly())
-            }
-            current
         }
-    }
+
+    // Used by the UI, push receiver and WorkManager. A cold process must validate before
+    // publishing.
+    suspend fun restore(): Repository? =
+        withContext(Dispatchers.IO) {
+            lifecycle.withLock {
+                if (state.value is Gate.Open || state.value is Gate.SignedOut)
+                    return@withLock current
+                val auth =
+                    try {
+                        val value =
+                            vault.load()
+                                ?: run {
+                                    state.value = Gate.SignedOut()
+                                    return@withLock null
+                                }
+                        if (value.optBoolean("rotating")) throw Fault(401, "登录更新被中断")
+                        Identity(
+                            connect(value.getString("origin")),
+                            SessionKey.from(value),
+                            value.getLong("user"),
+                            value.getBoolean("push"),
+                            value.getString("generation"),
+                        )
+                    } catch (e: Exception) {
+                        forget("请重新登录")
+                        return@withLock null
+                    }
+                try {
+                    val account = auth.api.account()
+                    if (account.id != auth.uid) throw Fault(401, "账号已变更")
+                    publish(auth, account)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    auth.client.clear()
+                    if (e is Fault && e.status in setOf(401, 403)) forget("登录已过期，请重新登录")
+                    else state.value = Gate.Locked(e.friendly())
+                }
+                current
+            }
+        }
 
     private inner class Identity(
-        val client:Transport, @Volatile var key:SessionKey, val uid:Long, val push:Boolean, val generation:String
+        val client: Transport,
+        @Volatile var key: SessionKey,
+        val uid: Long,
+        val push: Boolean,
+        val generation: String,
     ) {
-        private val lock=Mutex()
-        @Volatile private var closed=false
-        fun store(rotating:Boolean=false) = vault.save(key.encode().put("origin",client.origin)
-            .put("user",uid).put("push",push).put("generation",generation).put("rotating",rotating))
-        val api=HomeApi(client) {
-            withContext(Dispatchers.IO) {
-                lock.withLock {
-                    if(closed) throw CancellationException("会话已关闭")
-                    if(key.mobile && key.expiresAt <= System.currentTimeMillis()/1000 + 60) {
-                        // An interrupted refresh may already have consumed its secret. Never replay it.
-                        withContext(NonCancellable) {
-                            try {
-                                store(rotating=true)
-                                val next=client.refresh(key.refresh)
-                                require(next.sid==key.sid && next.refresh.isNotBlank())
-                                key=next
-                                store()
-                            } catch (e:Exception) {
-                                closed=true
-                                scope.launch { expire(this@Identity) }
-                                throw Fault(401,"登录已过期，请重新登录")
+        private val lock = Mutex()
+        @Volatile private var closed = false
+
+        fun store(rotating: Boolean = false) =
+            vault.save(
+                key.encode()
+                    .put("origin", client.origin)
+                    .put("user", uid)
+                    .put("push", push)
+                    .put("generation", generation)
+                    .put("rotating", rotating)
+            )
+
+        val api =
+            HomeApi(client) {
+                withContext(Dispatchers.IO) {
+                    lock.withLock {
+                        if (closed) throw CancellationException("会话已关闭")
+                        if (key.mobile && key.expiresAt <= System.currentTimeMillis() / 1000 + 60) {
+                            if (
+                                app.getSystemService(android.net.ConnectivityManager::class.java)
+                                    .activeNetwork == null
+                            )
+                                throw java.io.IOException("无可用网络")
+                            // An interrupted refresh may already have consumed its secret. Never
+                            // replay it.
+                            withContext(NonCancellable) {
+                                try {
+                                    store(rotating = true)
+                                    val next = client.refresh(key.refresh)
+                                    require(next.sid == key.sid && next.refresh.isNotBlank())
+                                    key = next
+                                    store()
+                                } catch (e: Exception) {
+                                    closed = true
+                                    scope.launch { expire(this@Identity) }
+                                    throw Fault(401, "登录已过期，请重新登录")
+                                }
                             }
                         }
+                        key.access
                     }
-                    key.access
                 }
             }
-        }
+
         suspend fun stop() = lock.withLock {
-            closed=true
-            client.denied=null
+            closed = true
+            client.denied = null
             client.clear()
         }
     }
-    private var identity:Identity?=null
-    private fun publish(auth:Identity, account:Account) {
-        identity=auth
-        val repo=Repository(account,auth.api,auth.key.sid,app.installation(),auth.push,auth.generation,records)
-        auth.client.denied={ token,status ->
-            if (auth.key.access==token && current===repo) scope.launch {
-                if (status==401) expire(auth,token) else verify(repo,forbidden=true)
+
+    private var identity: Identity? = null
+
+    private fun publish(auth: Identity, account: Account) {
+        identity = auth
+        val repo =
+            Repository(
+                account,
+                auth.api,
+                auth.key.sid,
+                app.installation(),
+                auth.push,
+                auth.generation,
+                records,
+            )
+        auth.client.denied = { token, status ->
+            if (auth.key.access == token && current === repo)
+                scope.launch {
+                    if (status == 401) expire(auth, token) else verify(repo, forbidden = true)
+                }
+        }
+        state.value = Gate.Open(repo)
+    }
+
+    private suspend fun expire(auth: Identity, token: String? = null) = lifecycle.withLock {
+        if (identity === auth && (token == null || token == auth.key.access)) forget("登录已过期，请重新登录")
+    }
+
+    suspend fun verify(repo: Repository, forbidden: Boolean = false) =
+        withContext(Dispatchers.IO) {
+            if (current !== repo || !repo.verifying.tryLock()) return@withContext
+            try {
+                val account = repo.api.account()
+                lifecycle.withLock {
+                    if (current !== repo) return@withLock
+                    if (account.id != repo.account.id) return@withLock forget("账号已更改，请重新登录")
+                    if (account != repo.account) {
+                        state.value = Gate.Checking
+                        repo.close()
+                        records.clear()
+                        onClosed(repo.sid)
+                        publish(requireNotNull(identity), account)
+                    } else repo.offline.value = false
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                repo.offline.value = true
+                if (forbidden || e is Fault && e.status in setOf(401, 403))
+                    lifecycle.withLock {
+                        if (current === repo) forget("权限已变化，请重新登录")
+                    }
+            } finally {
+                repo.verifying.unlock()
             }
         }
-        state.value=Gate.Open(repo)
-    }
 
-    private suspend fun expire(auth: Identity, token:String?=null) = lifecycle.withLock {
-        if(identity===auth && (token==null || token==auth.key.access)) forget("登录已过期，请重新登录")
-    }
-
-    suspend fun verify(repo:Repository,forbidden:Boolean=false) = withContext(Dispatchers.IO) {
-        if(current!==repo || !repo.verifying.tryLock()) return@withContext
-        try {
-            val account=repo.api.account()
+    suspend fun logout() =
+        withContext(NonCancellable + Dispatchers.IO) {
             lifecycle.withLock {
-                if(current!==repo) return@withLock
-                if(account.id!=repo.account.id) return@withLock forget("账号已更改，请重新登录")
-                if(account!=repo.account) {
-                    state.value=Gate.Checking
-                    repo.close()
-                    records.clear()
-                    onClosed(repo.sid)
-                    publish(requireNotNull(identity),account)
-                } else repo.offline.value=false
+                val repo = current
+                val auth = identity
+                val sid = repo?.sid.orEmpty()
+                forget("", ready = false)
+                val revoked =
+                    if (sid.isEmpty() || auth == null) true
+                    else
+                        runCatching {
+                            withTimeout(5000) {
+                                HomeApi(auth.client) { auth.key.access }.revoke(sid)
+                            }
+                        }
+                            .isSuccess
+                state.value = Gate.SignedOut(if (revoked) "" else "本机已退出。远端撤销未确认，请从其他设备检查。")
             }
-        } catch (e: CancellationException) { throw e }
-        catch (e:Exception) {
-            repo.offline.value=true
-            if(forbidden || e is Fault && e.status in setOf(401,403)) lifecycle.withLock {
-                if(current===repo) forget("权限已变化，请重新登录")
-            }
-        } finally { repo.verifying.unlock() }
-    }
-
-    suspend fun logout()=withContext(NonCancellable + Dispatchers.IO) {
-        lifecycle.withLock {
-            val repo=current
-            val auth=identity
-            val sid=repo?.sid.orEmpty()
-            forget("",ready=false)
-            val revoked=if(sid.isEmpty() || auth==null) true else runCatching {
-                withTimeout(5000) { HomeApi(auth.client) {auth.key.access}.revoke(sid) }
-            }.isSuccess
-            state.value=Gate.SignedOut(if(revoked)"" else "本机已退出。远端撤销未确认，请从其他设备检查。")
         }
-    }
 
-    private suspend fun forget(reason:String,ready:Boolean=true) = withContext(NonCancellable) {
-        val repo=current
-        state.value=Gate.Checking
-        identity?.stop()
-        identity=null
-        repo?.close()
-        runCatching { vault.clear() }
-        runCatching { records.clear(); records.reset() }
-        onClosed(repo?.sid.orEmpty())
-        if(ready) state.value=Gate.SignedOut(reason)
-    }
+    private suspend fun forget(reason: String, ready: Boolean = true) =
+        withContext(NonCancellable) {
+            val repo = current
+            state.value = Gate.Checking
+            identity?.stop()
+            identity = null
+            repo?.close()
+            runCatching { vault.clear() }
+            runCatching {
+                records.clear()
+                records.reset()
+            }
+            onClosed(repo?.sid.orEmpty())
+            if (ready) state.value = Gate.SignedOut(reason)
+        }
 }

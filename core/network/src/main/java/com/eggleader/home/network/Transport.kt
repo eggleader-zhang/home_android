@@ -1,6 +1,9 @@
 package com.eggleader.home.network
 
 import com.eggleader.home.model.*
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -16,153 +19,337 @@ import org.json.JSONObject
 import org.json.JSONTokener
 import retrofit2.Retrofit
 import retrofit2.http.*
-import java.io.IOException
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 
-fun origin(input:String):String {
+fun origin(input: String): String {
     val addr = input.trim()
     val url = runCatching { addr.toHttpUrl() }.getOrNull()
-    if (!addr.matches(Regex("https://[^/]+/?", RegexOption.IGNORE_CASE)) || url == null || !url.isHttps || url.username.isNotEmpty() || url.password.isNotEmpty()
-        || url.encodedPath != "/" || url.query!=null || url.fragment!=null || '@' in addr
-        || '\\' in addr || addr.any(Char::isWhitespace)) throw Fault(0,"请填写 HTTPS 服务根地址，不带路径、参数或凭证")
+    if (
+        !addr.matches(Regex("https://[^/]+/?", RegexOption.IGNORE_CASE)) ||
+            url == null ||
+            !url.isHttps ||
+            url.username.isNotEmpty() ||
+            url.password.isNotEmpty() ||
+            url.encodedPath != "/" ||
+            url.query != null ||
+            url.fragment != null ||
+            '@' in addr ||
+            '\\' in addr ||
+            addr.any(Char::isWhitespace)
+    )
+        throw Fault(0, "请填写 HTTPS 服务根地址，不带路径、参数或凭证")
     return url.toString().trimEnd('/')
 }
 
-internal fun JSONObject.str(key:String, fallback:String="") = if(isNull(key)) fallback else optString(key, fallback)
+internal fun JSONObject.str(key: String, fallback: String = "") =
+    if (isNull(key)) fallback else optString(key, fallback)
+
 internal fun JSONArray.objects() = (0 until length()).map { getJSONObject(it) }
-internal fun JSONObject.rows(key:String="items") = getJSONArray(key).objects()
-internal fun JSONObject.optional(key:String) = optJSONArray(key)?.objects().orEmpty()
-internal fun JSONObject.millis(key:String="updated_at") = when(val v=opt(key)) {
-    is Number -> v.toLong() * 1000
-    is String -> parseTime(v)
-    else -> 0L
-}
+
+internal fun JSONObject.rows(key: String = "items") = getJSONArray(key).objects()
+
+internal fun JSONObject.optional(key: String) = optJSONArray(key)?.objects().orEmpty()
+
+internal fun JSONObject.millis(key: String = "updated_at") =
+    when (val v = opt(key)) {
+        is Number -> v.toLong() * 1000
+        is String -> parseTime(v)
+        else -> 0L
+    }
+
 private interface Routes {
-    @GET suspend fun read(@Url path:String, @Header("Authorization") auth:String?): retrofit2.Response<ResponseBody>
-    @POST suspend fun send(@Url path:String, @Header("Authorization") auth:String?, @Body body:RequestBody): retrofit2.Response<ResponseBody>
-    @PUT suspend fun put(@Url path:String, @Header("Authorization") auth:String?, @Body body:RequestBody): retrofit2.Response<ResponseBody>
-    @DELETE suspend fun delete(@Url path:String, @Header("Authorization") auth:String?): retrofit2.Response<ResponseBody>
+    @GET
+    suspend fun read(
+        @Url path: String,
+        @Header("Authorization") auth: String?,
+    ): retrofit2.Response<ResponseBody>
+
+    @POST
+    suspend fun send(
+        @Url path: String,
+        @Header("Authorization") auth: String?,
+        @Body body: RequestBody,
+    ): retrofit2.Response<ResponseBody>
+
+    @PUT
+    suspend fun put(
+        @Url path: String,
+        @Header("Authorization") auth: String?,
+        @Body body: RequestBody,
+    ): retrofit2.Response<ResponseBody>
+
+    @DELETE
+    suspend fun delete(
+        @Url path: String,
+        @Header("Authorization") auth: String?,
+    ): retrofit2.Response<ResponseBody>
 }
 
-class SessionKey(val access:String, val refresh:String="", val sid:String="", val expiresAt:Long=0) {
-    val mobile get()=sid.isNotEmpty()
-    fun encode()=JSONObject().put("access_token",access).put("refresh_token",refresh)
-        .put("session_id",sid).put("expires_at",expiresAt)
+class SessionKey(
+    val access: String,
+    val refresh: String = "",
+    val sid: String = "",
+    val expiresAt: Long = 0,
+) {
+    val mobile
+        get() = sid.isNotEmpty()
+
+    fun encode() =
+        JSONObject()
+            .put("access_token", access)
+            .put("refresh_token", refresh)
+            .put("session_id", sid)
+            .put("expires_at", expiresAt)
+
     companion object {
-        fun from(data:JSONObject):SessionKey {
+        fun from(data: JSONObject): SessionKey {
             val token = data.getString("access_token")
-            if (token.isBlank() || token=="null") throw Fault(0,"登录未返回有效凭据")
-            return SessionKey(token,data.str("refresh_token"),data.str("session_id"),data.optLong("expires_at",0L))
+            if (token.isBlank() || token == "null") throw Fault(0, "登录未返回有效凭据")
+            return SessionKey(
+                token,
+                data.str("refresh_token"),
+                data.str("session_id"),
+                data.optLong("expires_at", 0L),
+            )
         }
     }
 }
 
-class Transport(input:String, base:OkHttpClient=OkHttpClient()) {
+class Transport(input: String, base: OkHttpClient = OkHttpClient()) {
     val origin = origin(input)
-    var denied: ((String, Int)->Unit)? = null
+    var denied: ((String, Int) -> Unit)? = null
     private val root = "$origin/api/v1/"
-    private val cookies = object:CookieJar {
-        @Volatile var music:Cookie?=null
-        override fun saveFromResponse(url:HttpUrl,cookies:List<Cookie>) {
-            if(url.encodedPath=="/api/v1/music/session") music=cookies.lastOrNull {
-                it.name=="home_music_session" && it.hostOnly && it.path=="/api/v1/music" && it.expiresAt>System.currentTimeMillis()
-            }
-        }
-        override fun loadForRequest(url:HttpUrl) = listOfNotNull(music?.takeIf{it.matches(url) && it.expiresAt>System.currentTimeMillis()})
-    }
-    private val client = base.newBuilder().followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
-        .connectTimeout(10,TimeUnit.SECONDS).readTimeout(25,TimeUnit.SECONDS).writeTimeout(20,TimeUnit.SECONDS)
-        .cookieJar(cookies)
-        .addInterceptor { chain ->
-            val request = chain.request()
-            if (!request.url.toString().startsWith(root)) throw IOException("拒绝跨源请求")
-            val sent = AtomicBoolean(false)
-            chain.proceed(request.newBuilder().tag(AtomicBoolean::class.java, sent).build())
-        }.addNetworkInterceptor { chain ->
-            val request = chain.request()
-            // Also covers 503 + Retry-After: 0 follow-ups, including a bodyless DELETE.
-            if (request.method !in setOf("GET","HEAD") &&
-                request.tag(AtomicBoolean::class.java)?.getAndSet(true) != false) throw IOException("禁止重复写入")
-            chain.proceed(request)
-        }.build()
-    val audio:OkHttpClient = client.newBuilder().addInterceptor { chain ->
-        val req = chain.request()
-        if (!req.url.encodedPath.matches(Regex("/api/v1/music/servers/[0-9]+/(tracks/[0-9]+/stream|covers/[0-9]+)"))) throw IOException("无效音乐路径")
-        chain.proceed(req.newBuilder().removeHeader("Authorization").build())
-    }.build()
-    private val routes=Retrofit.Builder().baseUrl(root).client(client).build().create(Routes::class.java)
-    private val streamClient=client.newBuilder().readTimeout(150,TimeUnit.SECONDS).build()
-    fun clear(){ cookies.music=null; client.dispatcher.cancelAll(); client.connectionPool.evictAll() }
-    private fun error(status:Int) = Fault(status,when(status){
-        401 -> "登录凭据无效或已过期"
-        403 -> "当前账号没有此项权限"
-        404 -> "未找到记录或服务接口"
-        400,409 -> "当前状态已变化或操作条件不满足，请刷新核对"
-        422 -> "请求参数未通过验证"
-        429 -> "请求过于频繁，请稍后重试"
-        in 500..599 -> "家庭服务暂时不可用"
-        else -> "无法访问家庭服务（$status）"
-    })
+    private val cookies =
+        object : CookieJar {
+            @Volatile var music: Cookie? = null
 
-    private suspend fun request(path:String,token:String?=null,method:String="GET",body:RequestBody?=null,raw:Boolean=false): Any {
-        val auth=token?.let{"Bearer $it"}
-        val res=when(method){
-            "GET" -> routes.read(path,auth)
-            "POST" -> routes.send(path,auth,body ?: byteArrayOf().toRequestBody())
-            "PUT" -> routes.put(path,auth,body ?: byteArrayOf().toRequestBody())
-            "DELETE" -> routes.delete(path,auth)
-            else -> error("不支持的方法")
+            override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+                if (url.encodedPath == "/api/v1/music/session")
+                    music = cookies.lastOrNull {
+                        it.name == "home_music_session" &&
+                            it.hostOnly &&
+                            it.path == "/api/v1/music" &&
+                            it.expiresAt > System.currentTimeMillis()
+                    }
+            }
+
+            override fun loadForRequest(url: HttpUrl) =
+                listOfNotNull(
+                    music?.takeIf { it.matches(url) && it.expiresAt > System.currentTimeMillis() }
+                )
         }
-        if(!res.isSuccessful){
+    private val client =
+        base
+            .newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(false)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
+            .writeTimeout(20, TimeUnit.SECONDS)
+            .cookieJar(cookies)
+            .addInterceptor { chain ->
+                val request = chain.request()
+                if (!request.url.toString().startsWith(root)) throw IOException("拒绝跨源请求")
+                val sent = AtomicBoolean(false)
+                chain.proceed(request.newBuilder().tag(AtomicBoolean::class.java, sent).build())
+            }
+            .addNetworkInterceptor { chain ->
+                val request = chain.request()
+                // Also covers 503 + Retry-After: 0 follow-ups, including a bodyless DELETE.
+                if (
+                    request.method !in setOf("GET", "HEAD") &&
+                        request.tag(AtomicBoolean::class.java)?.getAndSet(true) != false
+                )
+                    throw IOException("禁止重复写入")
+                chain.proceed(request)
+            }
+            .build()
+    val audio: OkHttpClient =
+        client
+            .newBuilder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                if (
+                    !req.url.encodedPath.matches(
+                        Regex("/api/v1/music/servers/[0-9]+/(tracks/[0-9]+/stream|covers/[0-9]+)")
+                    )
+                )
+                    throw IOException("无效音乐路径")
+                chain.proceed(req.newBuilder().removeHeader("Authorization").build())
+            }
+            .build()
+    private val routes =
+        Retrofit.Builder().baseUrl(root).client(client).build().create(Routes::class.java)
+    private val streamClient = client.newBuilder().readTimeout(150, TimeUnit.SECONDS).build()
+
+    fun clear() {
+        cookies.music = null
+        client.dispatcher.cancelAll()
+        client.connectionPool.evictAll()
+    }
+
+    private fun error(status: Int) =
+        Fault(
+            status,
+            when (status) {
+                401 -> "登录凭据无效或已过期"
+                403 -> "当前账号没有此项权限"
+                404 -> "未找到记录或服务接口"
+                400,
+                409 -> "当前状态已变化或操作条件不满足，请刷新核对"
+                422 -> "请求参数未通过验证"
+                429 -> "请求过于频繁，请稍后重试"
+                in 500..599 -> "家庭服务暂时不可用"
+                else -> "无法访问家庭服务（$status）"
+            },
+        )
+
+    private suspend fun request(
+        path: String,
+        token: String? = null,
+        method: String = "GET",
+        body: RequestBody? = null,
+        raw: Boolean = false,
+    ): Any {
+        val auth = token?.let { "Bearer $it" }
+        val res =
+            when (method) {
+                "GET" -> routes.read(path, auth)
+                "POST" -> routes.send(path, auth, body ?: byteArrayOf().toRequestBody())
+                "PUT" -> routes.put(path, auth, body ?: byteArrayOf().toRequestBody())
+                "DELETE" -> routes.delete(path, auth)
+                else -> error("不支持的方法")
+            }
+        if (!res.isSuccessful) {
             res.errorBody()?.close()
-            if(token!=null && res.code() in setOf(401,403)) denied?.invoke(token,res.code())
+            if (token != null && res.code() in setOf(401, 403)) denied?.invoke(token, res.code())
             throw error(res.code())
         }
-        if(res.code()==204)return JSONObject.NULL
-        val content=res.body()?.use{
-            if(it.contentType()?.subtype?.contains("json")!=true) throw Fault(0,"服务未返回 JSON，请确认地址")
-            JSONTokener(it.string()).nextValue() as? JSONObject
-        } ?: throw Fault(0,"响应格式不正确")
-        if(raw) return content
-        if(content.getInt("code")!=0)throw Fault(400,"服务拒绝了操作")
+        if (res.code() == 204) return JSONObject.NULL
+        val content =
+            res.body()?.use {
+                if (it.contentType()?.subtype?.contains("json") != true)
+                    throw Fault(0, "服务未返回 JSON，请确认地址")
+                JSONTokener(it.string()).nextValue() as? JSONObject
+            } ?: throw Fault(0, "响应格式不正确")
+        if (raw) return content
+        if (content.getInt("code") != 0) throw Fault(400, "服务拒绝了操作")
         return content.get("data")
     }
 
     private fun JSONObject.body() = toString().toRequestBody("application/json".toMediaType())
-    internal suspend fun read(path:String,token:String) = request(path,token)
-    internal suspend fun mutate(path:String,token:String,method:String,json:JSONObject?=null) =
-        request(path,token,method,json?.body())
 
-    suspend fun capabilities():Boolean? = try{
-        (request("mobile/capabilities") as JSONObject).getBoolean("unified_push")
-    }catch(e:Fault){if(e.status==404)null else throw e}
-    suspend fun login(mobile:Boolean,installation:String,label:String,user:String,password:String,factor:String):SessionKey? {
-        val data=FormBody.Builder().add("username",user.trim()).add("password",password).apply{
-            if(factor.isNotBlank())add("second_factor",factor.trim())
-            if(mobile){add("installation_id",installation);add("label",label.take(80))}
-        }.build()
-        val result=request(if(mobile)"mobile/sessions" else "login/access-token",method="POST",body=data,raw=!mobile) as JSONObject
-        return if(result.optBoolean("requires_two_factor"))null else SessionKey.from(result)
+    internal suspend fun read(path: String, token: String) = request(path, token)
+
+    internal suspend fun mutate(
+        path: String,
+        token: String,
+        method: String,
+        json: JSONObject? = null,
+    ) = request(path, token, method, json?.body())
+
+    suspend fun capabilities(): Boolean? =
+        try {
+            val data = request("mobile/capabilities") as JSONObject
+            if (data.getInt("version") != 1) throw Fault(0, "移动接口版本不兼容，请更新应用")
+            data.getBoolean("unified_push")
+        } catch (e: Fault) {
+            if (e.status == 404) null else throw e
+        }
+
+    suspend fun login(
+        mobile: Boolean,
+        installation: String,
+        label: String,
+        user: String,
+        password: String,
+        factor: String,
+    ): SessionKey? {
+        val data =
+            FormBody.Builder()
+                .add("username", user.trim())
+                .add("password", password)
+                .apply {
+                    if (factor.isNotBlank()) add("second_factor", factor.trim())
+                    if (mobile) {
+                        add("installation_id", installation)
+                        add("label", label.take(80))
+                    }
+                }
+                .build()
+        val result =
+            try {
+                request(
+                    if (mobile) "mobile/sessions" else "login/access-token",
+                    method = "POST",
+                    body = data,
+                    raw = !mobile,
+                )
+                    as JSONObject
+            } catch (e: Fault) {
+                if (e.status in setOf(400, 401))
+                    throw Fault(
+                        e.status,
+                        if (factor.isBlank()) "账号、密码不正确或账号已停用" else "密码或验证码无效、已使用或已过期",
+                    )
+                throw e
+            }
+        return if (result.optBoolean("requires_two_factor")) null else SessionKey.from(result)
     }
-    suspend fun refresh(secret:String) = SessionKey.from(request("mobile/sessions/refresh", method="POST",
-        body=JSONObject().put("refresh_token",secret).body()) as JSONObject)
 
-    fun events(kind:String,token:String):Flow<Live> = callbackFlow {
-        require(kind=="usage" || kind=="devices")
-        val req=Request.Builder().url(root+"home-hub/stream/"+kind).header("Authorization","Bearer $token")
-            .header("Accept","text/event-stream").build()
-        val source=EventSources.createFactory(streamClient).newEventSource(req, object: EventSourceListener(){
-            override fun onEvent(eventSource:EventSource,id:String?,type:String?,data:String){
-                try { decodeEvent(type,JSONObject(data))?.let { if(trySend(it).isFailure)close(IOException("快照积压")) } }
-                catch (_:Exception) { close(IOException("无法解析实时流")) }
-            }
-            override fun onFailure(eventSource:EventSource,t:Throwable?,response:Response?){
-                if(response?.code in setOf(401,403)) denied?.invoke(token,requireNotNull(response).code)
-                close(response?.let{error(it.code)}  ?: IOException("连接中断"))
-            }
-            override fun onClosed(eventSource:EventSource){close(IOException("连接结束"))}
-        })
+    suspend fun refresh(secret: String) =
+        SessionKey.from(
+            request(
+                "mobile/sessions/refresh",
+                method = "POST",
+                body = JSONObject().put("refresh_token", secret).body(),
+            )
+                as JSONObject
+        )
+
+    fun events(kind: String, token: String): Flow<Live> = callbackFlow {
+        require(kind == "usage" || kind == "devices")
+        val req =
+            Request.Builder()
+                .url(root + "home-hub/stream/" + kind)
+                .header("Authorization", "Bearer $token")
+                .header("Accept", "text/event-stream")
+                .build()
+        val source =
+            EventSources.createFactory(streamClient)
+                .newEventSource(
+                    req,
+                    object : EventSourceListener() {
+                        override fun onEvent(
+                            eventSource: EventSource,
+                            id: String?,
+                            type: String?,
+                            data: String,
+                        ) {
+                            try {
+                                decodeEvent(type, JSONObject(data))?.let {
+                                    if (trySend(it).isFailure) close(IOException("快照积压"))
+                                }
+                            } catch (_: Exception) {
+                                close(IOException("无法解析实时流"))
+                            }
+                        }
+
+                        override fun onFailure(
+                            eventSource: EventSource,
+                            t: Throwable?,
+                            response: Response?,
+                        ) {
+                            if (response?.code in setOf(401, 403))
+                                denied?.invoke(token, requireNotNull(response).code)
+                            close(response?.let { error(it.code) } ?: IOException("连接中断"))
+                        }
+
+                        override fun onClosed(eventSource: EventSource) {
+                            close(IOException("连接结束"))
+                        }
+                    },
+                )
         awaitClose { source.cancel() }
     }
 }

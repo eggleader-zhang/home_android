@@ -89,7 +89,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ./gradlew --no-daemon --max-workers=2 --stacktrace testDebugUnitTest lintDebug :app:assembleDebug
+          ./gradlew --no-daemon --max-workers=2 --stacktrace testDebugUnitTest lintDebug :app:assembleDebug :app:assembleDebugAndroidTest
+          test -s app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
           mkdir -p artifacts
           apk="artifacts/home-android-debug.apk"
           cp app/build/outputs/apk/debug/app-debug.apk "$apk"

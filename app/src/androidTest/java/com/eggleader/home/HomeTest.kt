@@ -1,0 +1,421 @@
+package com.eggleader.home
+
+import android.app.Application
+import android.content.Context
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.lifecycle.Lifecycle
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.AndroidJUnitRunner
+import com.eggleader.home.data.Gate
+import com.eggleader.home.data.Sessions
+import com.eggleader.home.model.Attention
+import com.eggleader.home.model.Snapshot
+import com.eggleader.home.network.Transport
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.*
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.*
+import okhttp3.tls.HandshakeCertificates
+import okhttp3.tls.HeldCertificate
+import okio.Buffer
+import org.junit.*
+import org.junit.Assert.*
+
+class HomeRunner : AndroidJUnitRunner() {
+    override fun newApplication(cl: ClassLoader, name: String, context: Context): Application =
+        super.newApplication(TestApp::class.java.classLoader, TestApp::class.java.name, context)
+}
+
+class TestApp : HomeApp() {
+    lateinit var client: OkHttpClient
+
+    override fun transport(url: String) = Transport(url, client)
+}
+
+private fun silence(): Buffer {
+    val length = 8000 * 2 * 25
+    return Buffer()
+        .write(
+            ByteBuffer.allocate(44 + length)
+                .order(ByteOrder.LITTLE_ENDIAN)
+                .apply {
+                    put("RIFF".toByteArray())
+                    putInt(36 + length)
+                    put("WAVEfmt ".toByteArray())
+                    putInt(16)
+                    putShort(1)
+                    putShort(1)
+                    putInt(8000)
+                    putInt(16000)
+                    putShort(2)
+                    putShort(16)
+                    put("data".toByteArray())
+                    putInt(length)
+                }
+                .array()
+        )
+}
+
+class HomeTest {
+    @get:Rule val ui = createAndroidComposeRule<MainActivity>()
+    private val server = MockWebServer()
+    private val app
+        get() = ui.activity.application as TestApp
+
+    private val writes = AtomicInteger()
+    private val streams = AtomicInteger()
+    private val refreshes = AtomicInteger()
+    private val tracks = AtomicInteger()
+    @Volatile private var enabled = true
+    @Volatile private var member = false
+    @Volatile private var failDashboard = false
+    @Volatile private var issuedMusic = false
+    @Volatile private var denied = false
+    @Volatile private var paused = false
+    @Volatile private var disabledProfile = false
+    private val sid = "a".repeat(32)
+
+    private fun ok(data: String) =
+        MockResponse()
+            .setHeader("Content-Type", "application/json")
+            .setBody("""{"code":0,"message":"","data":$data}""")
+
+    private fun token(expire: Boolean) =
+        ok(
+            """{"access_token":"fixture","session_id":"$sid","refresh_token":"fixture-refresh","expires_at":${if(expire)1L else 4102444800L}}"""
+        )
+
+    private fun event(type: String, data: String) =
+        MockResponse()
+            .setHeader("Content-Type", "text/event-stream")
+            .setBody("event: $type\ndata: $data\n\n:" + " ".repeat(64000))
+            .throttleBody(512, 250, TimeUnit.MILLISECONDS)
+
+    @Before
+    fun setup() {
+        val cert = HeldCertificate.Builder().addSubjectAlternativeName("localhost").build()
+        val chain = HandshakeCertificates.Builder().heldCertificate(cert).build()
+        val keys = HandshakeCertificates.Builder().addTrustedCertificate(cert.certificate).build()
+        app.client =
+            OkHttpClient.Builder()
+                .sslSocketFactory(keys.sslSocketFactory(), keys.trustManager)
+                .build()
+        server.useHttps(chain.sslSocketFactory(), false)
+        server.dispatcher =
+            object : okhttp3.mockwebserver.Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val path = request.requestUrl!!.encodedPath.removePrefix("/api/v1/")
+                    if (path == "mobile/capabilities")
+                        return ok("""{"version":1,"unified_push":false}""")
+                    if (path == "mobile/sessions" && request.method == "POST") {
+                        return if ("second_factor=123456" in request.body.readUtf8()) token(true)
+                        else ok("""{"requires_two_factor":true}""")
+                    }
+                    if (path == "mobile/sessions/refresh") {
+                        refreshes.incrementAndGet()
+                        return token(false)
+                    }
+                    if (
+                        path.endsWith("/stream") &&
+                            issuedMusic &&
+                            request.getHeader("Cookie") == "home_music_session=music" &&
+                            request.getHeader("Authorization") == null
+                    ) {
+                        tracks.incrementAndGet()
+                        return MockResponse()
+                            .setHeader("Content-Type", "audio/wav")
+                            .setBody(silence())
+                    }
+                    if (denied || request.getHeader("Authorization") != "Bearer fixture")
+                        return MockResponse().setResponseCode(401)
+                    return when (path) {
+                        "users/me" ->
+                            if (disabledProfile) MockResponse().setResponseCode(503)
+                            else if (member)
+                                ok(
+                                    """{"id":2,"nickname":"小雨","groups":[{"permissions":["MEDIA_DISCOVERY_READ"]}]}"""
+                                )
+                            else ok("""{"id":1,"nickname":"小麦","is_superuser":true,"groups":[]}""")
+                        "dashboard/attention" ->
+                            if (failDashboard) MockResponse().setResponseCode(503)
+                            else
+                                ok(
+                                    """{"items":[{"key":"media_workflows","count":2,"title":"需要检查的入库任务"}],"partial":false,"all_clear":false}"""
+                                )
+                        "dashboard/media" -> ok("""{"movie_count":40,"series_count":17}""")
+                        "dashboard/ai-hub" ->
+                            ok(
+                                """{"online_device_count":1,"waiting_device_count":0,"enabled_account_count":2,"warning_count":0}"""
+                            )
+                        "dashboard/sites-ops" -> ok("""{"workflows":{"pending_count":2}}""")
+                        "dashboard/downloads" ->
+                            ok(
+                                """{"reachable_server_count":1,"downloading_count":2,"download_speed":1048576}"""
+                            )
+                        "dashboard/docker" ->
+                            ok(
+                                """{"running_count":3,"abnormal_count":0,"update_available_count":0}"""
+                            )
+                        "dashboard/tasks" -> ok("""{"running_count":3}""")
+                        "media-workflows/runs" ->
+                            ok("""[{"id":1,"title":"测试任务","status":"failed"}]""")
+                        "media-workflows/runs/1" ->
+                            ok(
+                                """{"id":1,"title":"入库样本","status":"failed","remediation":{"summary":"请核对目录"}}"""
+                            )
+                        "home-hub/stream/devices" -> {
+                            streams.incrementAndGet()
+                            event(
+                                "snapshot",
+                                """{"devices":[{"deviceName":"书房开发机","state":"idle"}]}""",
+                            )
+                        }
+                        "home-hub/stream/usage" -> {
+                            streams.incrementAndGet()
+                            event(
+                                "usage_snapshot",
+                                """{"subscriptions":[{"name":"示例额度","status":"ok"}]}""",
+                            )
+                        }
+                        "media-discovery/subscriptions" ->
+                            ok(
+                                """{"items":[{"id":7,"title":"测试订阅","enabled":$enabled}],"total":1}"""
+                            )
+                        "media-discovery/subscriptions/7/tracking" -> {
+                            if (request.method == "PUT") {
+                                writes.incrementAndGet()
+                                enabled = false
+                                return MockResponse().setResponseCode(503)
+                            }
+                            ok(
+                                """{"id":7,"title":"样本剧集","archived":false,"seasons":[1],"enabled":$enabled,"expected_state":"${"b".repeat(64)}"}"""
+                            )
+                        }
+                        "sites" ->
+                            ok(
+                                """{"items":[{"site":{"id":1,"name":"示例站点","is_active":true},"latest_snapshot":{"ratio":1.6,"seeding_count":8}}],"total":1}"""
+                            )
+                        "qbittorrent/" ->
+                            ok("""{"items":[{"id":12,"name":"下载节点","is_active":true}]}""")
+                        "qbittorrent/12/torrents" ->
+                            ok(
+                                """[{"hash":"${"d".repeat(40)}","name":"下载样本","purpose":"media","progress":0.6,"state":"${if(paused)"pausedDL" else "downloading"}"},{"hash":"${"e".repeat(40)}","name":"保护样本","purpose":"brush","progress":0.2,"state":"downloading"}]"""
+                            )
+                        "qbittorrent/12/torrents/pause" -> {
+                            paused = true
+                            ok("""{"ok":true}""")
+                        }
+                        "mobile/sessions" ->
+                            ok("""{"items":[{"id":"$sid","label":"测试手机","current":true}]}""")
+                        "mobile/sessions/$sid" -> ok("""{"revoked":true}""")
+                        "mobile/inbox" ->
+                            ok(
+                                """{"items":[{"id":1,"category":"media_workflow_failed","title":"入库提醒","target":"workflow","target_id":1,"read":false}],"has_more":false}"""
+                            )
+                        "mobile/inbox/1/read" -> ok("""{"read":true}""")
+                        "music/servers" -> ok("""{"items":[{"id":1,"name":"家庭乐库"}]}""")
+                        "music/servers/1/libraries" ->
+                            ok("""{"items":[{"id":"2","name":"我的专辑"}]}""")
+                        "music/servers/1/libraries/2/items" ->
+                            ok(
+                                """{"items":[{"id":"5","title":"测试音轨","artist":"合成音频","duration":25}],"has_more":false}"""
+                            )
+                        "music/session" -> {
+                            issuedMusic = true
+                            ok("""{"ready":true}""")
+                                .setHeader(
+                                    "Set-Cookie",
+                                    "home_music_session=music; Path=/api/v1/music; HttpOnly; Secure",
+                                )
+                        }
+                        "music/servers/1/tracks/5/playback" ->
+                            ok("""{"stream_url":"/api/v1/music/servers/1/tracks/5/stream"}""")
+                        else -> MockResponse().setResponseCode(404)
+                    }
+                }
+            }
+        server.start()
+    }
+
+    private fun waitFor(value: String) {
+        ui.waitUntil(12000) {
+            ui.onAllNodesWithText(value, substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    private fun tap(value: String) {
+        waitFor(value)
+        ui.onAllNodesWithText(value).onFirst().performClick()
+    }
+
+    private fun signIn() {
+        waitFor("连接家庭服务")
+        val fields = ui.onAllNodes(hasSetTextAction())
+        fields[0].performTextReplacement(server.url("/").toString())
+        fields[1].performTextInput("demo")
+        fields[2].performTextInput("demo-password")
+        tap("登录")
+        waitFor("确认是你本人")
+        fields[0].performTextInput("123456")
+        tap("验证并登录")
+        waitFor("2 项待处理")
+        assertEquals(1, refreshes.get())
+    }
+
+    @After
+    fun cleanup() {
+        val home = app
+        runBlocking { home.sessions.logout() }
+        home.client.dispatcher.cancelAll()
+        server.shutdown()
+    }
+
+    @Test
+    fun challengeDashboardRealtimeAndInterruptedChange() {
+        signIn()
+        tap("需要检查的入库任务")
+        tap("测试任务")
+        waitFor("请核对目录")
+        tap("AI 中枢")
+        waitFor("书房开发机")
+        waitFor("示例额度")
+        assertEquals(2, streams.get())
+        ui.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        ui.waitUntil(4000) { app.client.dispatcher.runningCallsCount() == 0 }
+        ui.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        ui.waitUntil(8000) { streams.get() == 4 }
+        tap("追踪")
+        tap("测试订阅")
+        tap("暂停追踪")
+        ui.onAllNodesWithText("暂停追踪").onLast().performClick()
+        waitFor("操作结果待核对")
+        ui.activityRule.scenario.recreate()
+        tap("核对状态")
+        waitFor("恢复追踪")
+        assertEquals(1, writes.get())
+        failDashboard = true
+        tap("总览")
+        waitFor("上次有 2 项待办")
+        waitFor("家庭服务暂时不可用")
+        ui.onNodeWithContentDescription("收件箱").performClick()
+        tap("入库提醒")
+        waitFor("请核对目录")
+    }
+
+    @Test
+    fun memberHasNoAdminNavigationOrTrackingWrite() {
+        member = true
+        signIn()
+        ui.onNodeWithText("AI 中枢").assertDoesNotExist()
+        ui.onNodeWithText("音乐").assertDoesNotExist()
+        tap("追踪")
+        tap("测试订阅")
+        waitFor("当前账号只能查看")
+        ui.onNodeWithText("暂停追踪").assertDoesNotExist()
+        assertEquals(0, writes.get())
+    }
+
+    @Test
+    fun coldStartChecksIdentityBeforeSharingRoomOrCredentials() {
+        signIn()
+        val home = app
+        val original = home.sessions.current!!
+        val file = java.io.File(home.noBackupFilesDir, "current.session")
+        assertFalse(String(file.readBytes()).contains("fixture"))
+        val restored = Sessions(home, { Transport(it, home.client) })
+        runBlocking {
+            disabledProfile = true
+            assertNull(restored.restore())
+            assertTrue(restored.gate.value is Gate.Locked)
+            disabledProfile = false
+            val repo = restored.restore()!!
+            assertEquals(original.generation, repo.generation)
+            assertEquals(2, repo.summary()!!.data.count)
+            assertTrue(repo.summary()!!.stale)
+            denied = true
+            restored.verify(repo)
+            assertNull(restored.current)
+            assertFalse(file.exists())
+        }
+    }
+
+    @Test
+    fun siteSnapshotsAndDownloaderControlsAreScoped() {
+        signIn()
+        tap("站点")
+        waitFor("分享率 1.6")
+        tap("总览")
+        tap("下载器")
+        tap("下载节点")
+        waitFor("受保护任务")
+        ui.onAllNodesWithText("暂停任务").assertCountEquals(1)
+        tap("暂停任务")
+        ui.onAllNodesWithText("暂停任务").onLast().performClick()
+        waitFor("继续下载")
+        assertTrue(paused)
+    }
+
+    @Test
+    fun notificationAndWidgetHaveNoPersonalText() {
+        signIn()
+        val home = app
+        if (android.os.Build.VERSION.SDK_INT >= 33)
+            InstrumentationRegistry.getInstrumentation()
+                .uiAutomation
+                .grantRuntimePermission(
+                    home.packageName,
+                    android.Manifest.permission.POST_NOTIFICATIONS,
+                )
+        home.enable(home.sessions.current!!, true)
+        val manager = home.getSystemService(android.app.NotificationManager::class.java)
+        ui.waitUntil(10000) { manager.activeNotifications.any { it.id == 6 } }
+        val message = manager.activeNotifications.first { it.id == 6 }.notification
+        assertEquals(android.app.Notification.VISIBILITY_SECRET, message.visibility)
+        assertFalse(
+            message.extras
+                .getCharSequence(android.app.Notification.EXTRA_TEXT)
+                .toString()
+                .contains("入库")
+        )
+        val snap = runBlocking { home.sessions.current!!.summary()!! }
+        ui.runOnIdle {
+            val view = HomeWidget.views(home, snap).apply(home, android.widget.FrameLayout(home))
+            assertEquals(
+                "2 项待处理",
+                view.findViewById<android.widget.TextView>(R.id.summary).text.toString(),
+            )
+            val stale = Snapshot(Attention(emptyList(), false, true, 0), 1, true)
+            val other = HomeWidget.views(home, stale).apply(home, android.widget.FrameLayout(home))
+            assertEquals(
+                "待办信息不完整",
+                other.findViewById<android.widget.TextView>(R.id.summary).text.toString(),
+            )
+        }
+        home.enable(home.sessions.current!!, false)
+        ui.waitUntil(3000) { manager.activeNotifications.none { it.id == 6 } }
+    }
+
+    @Test
+    fun audioUsesCookieAndKeepsPlayingInBackground() {
+        signIn()
+        val home = app
+        tap("音乐")
+        tap("家庭乐库")
+        tap("我的专辑")
+        tap("测试音轨")
+        ui.waitUntil(12000) {
+            tracks.get() > 0 &&
+                home.player.state.value.playing &&
+                home.player.state.value.position > 0
+        }
+        ui.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        val old = home.player.state.value.position
+        ui.waitUntil(6000) { home.player.state.value.position > old + 500 }
+        ui.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        assertEquals(1, tracks.get())
+    }
+}

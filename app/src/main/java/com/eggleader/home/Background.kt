@@ -14,186 +14,262 @@ import androidx.work.*
 import com.eggleader.home.data.*
 import com.eggleader.home.model.*
 import com.eggleader.home.network.Transport
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.unifiedpush.android.connector.*
 import org.unifiedpush.android.connector.data.PushEndpoint
 import org.unifiedpush.android.connector.data.PushMessage
-import java.util.concurrent.TimeUnit
 
-private const val INBOX_CHANNEL="personal"
-private const val ALERT_ID=6
-private const val PERIODIC="home-summary"
-private const val IMMEDIATE="home-wake"
-private const val WIDGET_UPDATE="home-widget"
-private const val INBOX_ACTION="com.eggleader.home.OPEN_INBOX"
+private const val INBOX_CHANNEL = "personal"
+private const val ALERT_ID = 6
+private const val PERIODIC = "home-summary"
+private const val IMMEDIATE = "home-wake"
+private const val WIDGET_UPDATE = "home-widget"
+private const val INBOX_ACTION = "com.eggleader.home.OPEN_INBOX"
 private val network = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
-private fun Context.work()=WorkManager.getInstance(this)
-private fun Context.notifyService()=getSystemService(NotificationManager::class.java)
-fun Context.canNotify()= (Build.VERSION.SDK_INT<33 ||
-    ContextCompat.checkSelfPermission(this,Manifest.permission.POST_NOTIFICATIONS)==PackageManager.PERMISSION_GRANTED)
-    && notifyService().areNotificationsEnabled()
-private fun Context.openApp(inbox:Boolean)=PendingIntent.getActivity(this,if(inbox) 1 else 0,
-    Intent(this,MainActivity::class.java).apply {
-        if(inbox) action=INBOX_ACTION
-        addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-    },PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-fun Intent.opensInbox()=action==INBOX_ACTION
 
-open class HomeApp:Application() {
-    val io=CoroutineScope(Dispatchers.IO+SupervisorJob())
-    private val prefs by lazy { getSharedPreferences("background",MODE_PRIVATE) }
-    val optedIn by lazy { MutableStateFlow(prefs.getBoolean("notify",false)) }
-    val pushStatus by lazy { MutableStateFlow(prefs.getString("delivery","").orEmpty()) }
+private fun Context.work() = WorkManager.getInstance(this)
+
+private fun Context.notifyService() = getSystemService(NotificationManager::class.java)
+
+fun Context.canNotify() =
+    (Build.VERSION.SDK_INT < 33 ||
+        ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED) && notifyService().areNotificationsEnabled()
+
+private fun Context.openApp(inbox: Boolean) =
+    PendingIntent.getActivity(
+        this,
+        if (inbox) 1 else 0,
+        Intent(this, MainActivity::class.java).apply {
+            if (inbox) action = INBOX_ACTION
+            addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        },
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+
+fun Intent.opensInbox() = action == INBOX_ACTION
+
+open class HomeApp : Application() {
+    val io = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val prefs by lazy { getSharedPreferences("background", MODE_PRIVATE) }
+    val optedIn by lazy { MutableStateFlow(prefs.getBoolean("notify", false)) }
+    val pushStatus by lazy { MutableStateFlow(prefs.getString("delivery", "").orEmpty()) }
     val player by lazy { Playback(this) }
-    protected open fun transport(url:String)=Transport(url)
-    val sessions by lazy { Sessions(this,::transport) {
-        val registration=prefs.getString("registration",null)
-        prefs.edit().clear().apply()
-        optedIn.value=false
-        pushStatus.value=""
-        if(!registration.isNullOrEmpty()) runCatching { UnifiedPush.unregister(this,registration) }
-        work().cancelUniqueWork(PERIODIC)
-        work().cancelUniqueWork(IMMEDIATE)
-        notifyService().cancel(ALERT_ID)
-        io.launch(Dispatchers.Main.immediate){player.clear()}
-        HomeWidget.draw(this,null)
-    } }
 
-    fun schedule(repo:Repository) {
-        if(sessions.current!==repo)return
-        val periodic=PeriodicWorkRequestBuilder<HomeSync>(15,TimeUnit.MINUTES)
-            .setConstraints(network).build()
-        work().enqueueUniquePeriodicWork(PERIODIC,ExistingPeriodicWorkPolicy.KEEP,periodic)
-        if(optedIn.value && repo.mobile) wake()
-    }
-    fun wake(){
-        val job=OneTimeWorkRequestBuilder<HomeSync>().setConstraints(network).build()
-        work().enqueueUniqueWork(IMMEDIATE,ExistingWorkPolicy.KEEP,job)
-    }
-    fun enable(repo:Repository,enabled:Boolean,distributor:String?=null) {
-        if(sessions.current!==repo || !repo.mobile)return
-        optedIn.value=enabled
-        prefs.edit().putBoolean("notify",enabled).apply()
-        if(enabled){
-            wake()
-            if(repo.push && !distributor.isNullOrBlank()){
-                pushStatus.value="正在注册推送"
-                prefs.edit().putString("registration",repo.generation).apply()
-                runCatching {
-                    UnifiedPush.saveDistributor(this,distributor)
-                    UnifiedPush.register(this,repo.generation)
-                }.onFailure { delivery(repo.generation,"注册失败，使用定期同步") }
-            }
-        }else{
+    protected open fun transport(url: String) = Transport(url)
+
+    val sessions by lazy {
+        Sessions(this, ::transport) {
+            val registration = prefs.getString("registration", null)
+            prefs.edit().clear().apply()
+            optedIn.value = false
+            pushStatus.value = ""
+            if (!registration.isNullOrEmpty())
+                runCatching { UnifiedPush.unregister(this, registration) }
+            work().cancelUniqueWork(PERIODIC)
+            work().cancelUniqueWork(IMMEDIATE)
             notifyService().cancel(ALERT_ID)
-            if(registered(repo.generation)){
+            io.launch(Dispatchers.Main.immediate) { player.clear() }
+            HomeWidget.draw(this, null)
+        }
+    }
+
+    fun schedule(repo: Repository) {
+        if (sessions.current !== repo) return
+        val periodic =
+            PeriodicWorkRequestBuilder<HomeSync>(15, TimeUnit.MINUTES)
+                .setConstraints(network)
+                .build()
+        work().enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.KEEP, periodic)
+        if (optedIn.value && repo.mobile) wake()
+    }
+
+    fun wake() {
+        val job = OneTimeWorkRequestBuilder<HomeSync>().setConstraints(network).build()
+        work().enqueueUniqueWork(IMMEDIATE, ExistingWorkPolicy.KEEP, job)
+    }
+
+    fun enable(repo: Repository, enabled: Boolean, distributor: String? = null) {
+        if (sessions.current !== repo || !repo.mobile) return
+        optedIn.value = enabled
+        prefs.edit().putBoolean("notify", enabled).apply()
+        if (enabled) {
+            wake()
+            if (repo.push && !distributor.isNullOrBlank()) {
+                pushStatus.value = "正在注册推送"
+                prefs.edit().putString("registration", repo.generation).apply()
+                runCatching {
+                    UnifiedPush.saveDistributor(this, distributor)
+                    UnifiedPush.register(this, repo.generation)
+                }
+                    .onFailure { delivery(repo.generation, "注册失败，使用定期同步") }
+            }
+        } else {
+            notifyService().cancel(ALERT_ID)
+            if (registered(repo.generation)) {
                 prefs.edit().remove("registration").remove("delivery").apply()
-                runCatching { UnifiedPush.unregister(this,repo.generation) }
+                runCatching { UnifiedPush.unregister(this, repo.generation) }
                 io.launch { runCatching { repo.install(null) } }
             }
-            pushStatus.value=""
+            pushStatus.value = ""
         }
     }
-    fun registered(instance:String)=optedIn.value && prefs.getString("registration",null)==instance
-    fun delivery(instance:String,text:String) {
-        if(!registered(instance))return
-        prefs.edit().putString("delivery",text).apply()
-        pushStatus.value=text
-    }
-    fun clearAlert()=notifyService().cancel(ALERT_ID)
 
-    suspend fun fetchMessages(repo:Repository) {
-        if(!repo.mobile || !optedIn.value || !canNotify())return
-        var cursor=prefs.getLong("cursor",0L)
-        while(sessions.current===repo && optedIn.value){
-            val result=repo.inbox(cursor)
-            if(result.items.isEmpty() || sessions.current!==repo || !optedIn.value)return
-            require(result.items.last().id>cursor)
-            cursor=result.items.last().id
-            if(result.items.any{!it.read}) {
-                val manager=notifyService()
-                manager.createNotificationChannel(NotificationChannel(INBOX_CHANNEL,"家庭收件箱",NotificationManager.IMPORTANCE_DEFAULT))
-                val note=NotificationCompat.Builder(this,INBOX_CHANNEL).setSmallIcon(R.drawable.mark)
-                    .setContentTitle("家庭收件箱").setContentText("有新的家庭提醒，点按查看")
-                    .setContentIntent(openApp(true)).setOnlyAlertOnce(true).setAutoCancel(true)
-                    .setVisibility(NotificationCompat.VISIBILITY_SECRET).build()
-                if(canNotify() && sessions.current===repo && optedIn.value) manager.notify(ALERT_ID,note)
+    fun registered(instance: String) =
+        optedIn.value && prefs.getString("registration", null) == instance
+
+    fun delivery(instance: String, text: String) {
+        if (!registered(instance)) return
+        prefs.edit().putString("delivery", text).apply()
+        pushStatus.value = text
+    }
+
+    fun clearAlert() = notifyService().cancel(ALERT_ID)
+
+    suspend fun fetchMessages(repo: Repository) {
+        if (!repo.mobile || !optedIn.value || !canNotify()) return
+        var cursor = prefs.getLong("cursor", 0L)
+        while (sessions.current === repo && optedIn.value) {
+            val result = repo.inbox(cursor)
+            if (result.items.isEmpty() || sessions.current !== repo || !optedIn.value) return
+            require(result.items.last().id > cursor)
+            cursor = result.items.last().id
+            if (result.items.any { !it.read }) {
+                val manager = notifyService()
+                manager.createNotificationChannel(
+                    NotificationChannel(
+                        INBOX_CHANNEL,
+                        "家庭收件箱",
+                        NotificationManager.IMPORTANCE_DEFAULT,
+                    )
+                )
+                val note =
+                    NotificationCompat.Builder(this, INBOX_CHANNEL)
+                        .setSmallIcon(R.drawable.mark)
+                        .setContentTitle("家庭收件箱")
+                        .setContentText("有新的家庭提醒，点按查看")
+                        .setContentIntent(openApp(true))
+                        .setOnlyAlertOnce(true)
+                        .setAutoCancel(true)
+                        .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+                        .build()
+                if (canNotify() && sessions.current === repo && optedIn.value)
+                    manager.notify(ALERT_ID, note)
             }
-            if(sessions.current===repo) prefs.edit().putLong("cursor",cursor).apply()
-            if(!result.more)return
+            if (sessions.current === repo) prefs.edit().putLong("cursor", cursor).apply()
+            if (!result.more) return
         }
     }
 }
 
-class HomeSync(context:Context,params:WorkerParameters):CoroutineWorker(context,params) {
-    override suspend fun doWork():Result {
-        val app=applicationContext as HomeApp
-        val repo=app.sessions.restore()
-        if(repo==null){
-            HomeWidget.draw(app,null)
-            return if(app.sessions.gate.value is Gate.Locked) Result.retry() else Result.success()
+class HomeSync(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+    override suspend fun doWork(): Result {
+        val app = applicationContext as HomeApp
+        val repo = app.sessions.restore()
+        if (repo == null) {
+            HomeWidget.draw(app, null)
+            return if (app.sessions.gate.value is Gate.Locked) Result.retry() else Result.success()
         }
-        var failed=false
-        if(HomeWidget.exists(app)){
-            val snapshot=try { repo.attention() }
-            catch(e:CancellationException){throw e}
-            catch(e:Exception){
-                failed=true
-                if(e is Fault && e.status in setOf(401,403)) null else repo.summary()
-            }
-            if(app.sessions.current===repo) HomeWidget.draw(app,snapshot)
+        var failed = false
+        if (HomeWidget.exists(app)) {
+            val snapshot =
+                try {
+                    repo.attention()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    failed = true
+                    if (e is Fault && e.status in setOf(401, 403)) null else repo.summary()
+                }
+            if (app.sessions.current === repo) HomeWidget.draw(app, snapshot)
         }
-        try { app.fetchMessages(repo) }
-        catch(e:CancellationException){throw e}
-        catch(e:Exception){failed=true}
-        return if(failed && runAttemptCount<3)Result.retry() else Result.success()
+        try {
+            app.fetchMessages(repo)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            failed = true
+        }
+        return if (failed && runAttemptCount < 3) Result.retry() else Result.success()
     }
 }
 
-class HomeWidget:AppWidgetProvider() {
-    override fun onUpdate(context:Context,manager:AppWidgetManager,ids:IntArray){
-        draw(context,null)
-        context.work().enqueueUniqueWork(WIDGET_UPDATE,ExistingWorkPolicy.KEEP,
-            OneTimeWorkRequestBuilder<HomeSync>().setConstraints(network).build())
+class HomeWidget : AppWidgetProvider() {
+    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
+        draw(context, null)
+        context
+            .work()
+            .enqueueUniqueWork(
+                WIDGET_UPDATE,
+                ExistingWorkPolicy.KEEP,
+                OneTimeWorkRequestBuilder<HomeSync>().setConstraints(network).build(),
+            )
     }
+
     companion object {
-        fun exists(context:Context)=AppWidgetManager.getInstance(context)
-            .getAppWidgetIds(ComponentName(context,HomeWidget::class.java)).isNotEmpty()
-        fun draw(context:Context,snapshot:Snapshot<Attention>?) {
-            val views=RemoteViews(context.packageName,R.layout.widget)
-            views.setOnClickPendingIntent(R.id.widget,context.openApp(false))
-            if(snapshot!=null){
-                val data=snapshot.data
-                views.setTextViewText(R.id.summary,when {
-                    data.count>0 -> "${data.count} 项待处理"
-                    data.clear(!snapshot.stale) -> "上次检查无待办"
-                    else -> "待办信息不完整"
-                })
-                views.setTextViewText(R.id.time,(if(snapshot.stale)"旧摘要 · " else "更新于 ")+stamp(snapshot.fetched))
+        fun exists(context: Context) =
+            AppWidgetManager.getInstance(context)
+                .getAppWidgetIds(ComponentName(context, HomeWidget::class.java))
+                .isNotEmpty()
+
+        fun draw(context: Context, snapshot: Snapshot<Attention>?) {
+            AppWidgetManager.getInstance(context)
+                .updateAppWidget(
+                    ComponentName(context, HomeWidget::class.java),
+                    views(context, snapshot),
+                )
+        }
+
+        internal fun views(context: Context, snapshot: Snapshot<Attention>?): RemoteViews {
+            val views = RemoteViews(context.packageName, R.layout.widget)
+            views.setOnClickPendingIntent(R.id.widget, context.openApp(false))
+            if (snapshot != null) {
+                val data = snapshot.data
+                views.setTextViewText(
+                    R.id.summary,
+                    when {
+                        data.count > 0 -> "${data.count} 项待处理"
+                        data.clear(!snapshot.stale) -> "上次检查无待办"
+                        else -> "待办信息不完整"
+                    },
+                )
+                views.setTextViewText(
+                    R.id.time,
+                    (if (snapshot.stale) "旧摘要 · " else "更新于 ") + stamp(snapshot.fetched),
+                )
             }
-            AppWidgetManager.getInstance(context).updateAppWidget(ComponentName(context,HomeWidget::class.java),views)
+            return views
         }
     }
 }
 
-class HomePush:PushService() {
-    private val home get()=application as HomeApp
-    override fun onNewEndpoint(endpoint:PushEndpoint,instance:String) {
-        val app=home
-        if(!app.registered(instance))return
+class HomePush : PushService() {
+    private val home
+        get() = application as HomeApp
+
+    override fun onNewEndpoint(endpoint: PushEndpoint, instance: String) {
+        val app = home
+        if (!app.registered(instance)) return
         app.io.launch {
-            val repo=app.sessions.restore()?.takeIf{it.generation==instance && it.push} ?: return@launch
-            if(!app.registered(instance))return@launch
+            val repo =
+                app.sessions.restore()?.takeIf { it.generation == instance && it.push }
+                    ?: return@launch
+            if (!app.registered(instance)) return@launch
             runCatching { repo.install(endpoint.url) }
-                .onSuccess { app.delivery(instance,"实时推送已注册") }
-                .onFailure { app.delivery(instance,"推送绑定失败，使用定期同步") }
+                .onSuccess { app.delivery(instance, "实时推送已注册") }
+                .onFailure { app.delivery(instance, "推送绑定失败，使用定期同步") }
         }
     }
-    override fun onMessage(message:PushMessage,instance:String) {
+
+    override fun onMessage(message: PushMessage, instance: String) {
         // Payloads never select a URL or action. Only the authenticated inbox is authoritative.
-        if(home.registered(instance))home.wake()
+        if (home.registered(instance)) home.wake()
     }
-    override fun onRegistrationFailed(reason:FailedReason,instance:String)=home.delivery(instance,"注册失败，使用定期同步")
-    override fun onUnregistered(instance:String)=home.delivery(instance,"推送已取消，使用定期同步")
+
+    override fun onRegistrationFailed(reason: FailedReason, instance: String) =
+        home.delivery(instance, "注册失败，使用定期同步")
+
+    override fun onUnregistered(instance: String) = home.delivery(instance, "推送已取消，使用定期同步")
 }
