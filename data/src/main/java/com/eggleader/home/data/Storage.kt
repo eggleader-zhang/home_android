@@ -157,6 +157,22 @@ class Preferences(private val context: Context) {
     }
 }
 
+// API 26 Keystore may truncate an oversized operation or misread an input slice.
+// Supply bounded, zero-offset arrays. Keep all plaintext private until GCM authentication.
+fun Cipher.finishAuthenticated(data: ByteArray, start: Int = 0): ByteArray {
+    val chunk = 48 * 1024
+    if (data.size - start <= chunk)
+        return doFinal(if (start == 0) data else data.copyOfRange(start, data.size))
+    val output = java.io.ByteArrayOutputStream(data.size)
+    var pos = start
+    while (data.size - pos > chunk) {
+        update(data.copyOfRange(pos, pos + chunk))?.let { output.write(it) }
+        pos += chunk
+    }
+    output.write(doFinal(data.copyOfRange(pos, data.size)))
+    return output.toByteArray()
+}
+
 class Vault(context: Context, private val slot: String = "session") {
     init {
         require(slot.matches(Regex("[a-z0-9.-]+")))
@@ -191,7 +207,7 @@ class Vault(context: Context, private val slot: String = "session") {
     fun save(value: JSONObject) {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key())
-        val bytes = cipher.iv + cipher.doFinal(value.toString().toByteArray())
+        val bytes = cipher.iv + cipher.finishAuthenticated(value.toString().toByteArray())
         val output = file.startWrite()
         try {
             output.write(bytes)
@@ -208,7 +224,7 @@ class Vault(context: Context, private val slot: String = "session") {
         val data = file.readFully()
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, data, 0, 12))
-        return JSONObject(String(cipher.doFinal(data, 12, data.size - 12), Charsets.UTF_8))
+        return JSONObject(String(cipher.finishAuthenticated(data, 12), Charsets.UTF_8))
     }
 
     @Synchronized

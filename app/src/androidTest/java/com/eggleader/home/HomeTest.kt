@@ -758,6 +758,18 @@ class HomeTest {
     }
 
     @Test
+    fun musicVaultReadsLargeCollections() {
+        val vault = com.eggleader.home.data.Vault(app, "qa-index")
+        val label = "演示清单".repeat(18000)
+        try {
+            vault.save(org.json.JSONObject().put("label", label))
+            assertTrue(vault.load()?.optString("label") == label)
+        } finally {
+            vault.clear()
+        }
+    }
+
+    @Test
     fun encryptedMusicChecksGrantAndRevocation() {
         sound = true
         signIn()
@@ -775,6 +787,16 @@ class HomeTest {
         ui.waitUntil(25000) { !music.cache.value.busy }
         val ready = music.cache.value.songs.single()
         assertTrue(music.cache.value.message, ready.ready)
+        music.reader(ready).use { blocks ->
+            val data = ByteArray(ready.size.toInt())
+            var offset = 0
+            while (offset < data.size) {
+                val n = blocks.read(offset.toLong(), data, offset, data.size - offset)
+                assertTrue("Unreadable cache block at $offset", n > 0)
+                offset += n
+            }
+            assertArrayEquals(silence().readByteArray(), data)
+        }
         val count = tracks.get()
         assertEquals(1, count)
         ui.runOnIdle { home.player.play(listOf(ready.song), 0) }

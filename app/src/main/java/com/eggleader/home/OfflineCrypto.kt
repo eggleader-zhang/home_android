@@ -7,6 +7,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import androidx.media3.common.C
 import androidx.media3.datasource.*
+import com.eggleader.home.data.finishAuthenticated
 import com.eggleader.home.domain.*
 import com.eggleader.home.model.Song
 import com.eggleader.home.music.*
@@ -20,7 +21,8 @@ import javax.crypto.spec.GCMParameterSpec
 import kotlin.math.abs
 import org.json.JSONObject
 
-internal const val CHUNK = 128 * 1024
+// Keep ciphertext and tag in a single keystore operation on Android 8.
+internal const val CHUNK = 48 * 1024
 internal const val EXTRA = 28
 internal const val CAP = 2L * 1024 * 1024 * 1024
 
@@ -41,14 +43,16 @@ internal fun encryptChunk(
     val cipher = Cipher.getInstance("AES/GCM/NoPadding")
     cipher.init(Cipher.ENCRYPT_MODE, key)
     cipher.updateAAD("$version/$index".toByteArray())
-    return cipher.iv + cipher.doFinal(payload)
+    return cipher.iv + cipher.finishAuthenticated(payload)
 }
 
 internal fun decryptChunk(key: SecretKey, version: String, index: Int, data: ByteArray): ByteArray {
     val cipher = Cipher.getInstance("AES/GCM/NoPadding")
     cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, data, 0, 12))
     cipher.updateAAD("$version/$index".toByteArray())
-    return cipher.doFinal(data, 12, data.size - 12)
+    val plaintext = cipher.finishAuthenticated(data, 12)
+    if (plaintext.size != data.size - EXTRA) throw GeneralSecurityException("离线数据长度错误")
+    return plaintext
 }
 
 internal fun grantFields(
