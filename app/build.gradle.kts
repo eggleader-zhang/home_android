@@ -10,8 +10,8 @@ android {
         minSdk = 26
         applicationId = "com.eggleader.home"
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.0.1"
         testInstrumentationRunner = "com.eggleader.home.HomeRunner"
     }
     buildFeatures { compose = true }

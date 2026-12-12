@@ -336,7 +336,7 @@ class Workspace(val app: HomeApp, val repo: Repository, parent: CoroutineScope) 
     }
 
     fun ask(title: String, why: String, action: String, write: suspend () -> Change<*>) {
-        if (writing.value || pending.value != null) return
+        if (writing.value) return
         dialog.value =
             Prompt(title, why, action) {
                 if (current && !writing.value) {

@@ -211,10 +211,15 @@ class HomeApi(val transport: Transport, private val authorize: suspend () -> Str
 
     suspend fun devices() = get("home-hub/devices").rows("devices").map { it.device() }
 
-    suspend fun usage() =
-        get("home-hub/usage/overview").getJSONObject("snapshot").rows("subscriptions").map {
-            it.quota()
+    suspend fun usage(onPhase: (Live.Phase) -> Unit = {}): List<Metric> {
+        val overview = get("home-hub/usage/overview")
+        overview.optJSONObject("lastPhase")?.let {
+            val id = it.str("requestId")
+            val state = it.str("phase")
+            if (id.isNotBlank() && state.isNotBlank()) onPhase(Live.Phase(id, state))
         }
+        return overview.getJSONObject("snapshot").rows("subscriptions").map { it.quota() }
+    }
 
     suspend fun events(kind: String) = transport.events(kind, authorize())
 
@@ -360,21 +365,25 @@ class HomeApi(val transport: Transport, private val authorize: suspend () -> Str
         else write("mobile/installations/$id", JSONObject().put("endpoint", endpoint))
     }
 
-    suspend fun members() =
-        get("users/?limit=200").rows().map {
-            Link(
-                it.getLong("id"),
-                it.str("nickname").ifBlank { it.str("name").ifBlank { "用户 ${it.getLong("id")}" } },
-                if (
-                    it.rows("groups").any { g ->
-                        g.optBoolean("is_system") && g.str("role") == "FAMILY"
-                    }
-                )
-                    "家庭成员"
-                else "管理员",
-                it.optBoolean("is_superuser"),
-            )
-        }
+    private fun JSONObject.memberInfo(): Link {
+        val active = rows("groups").filter { it.optBoolean("is_active", true) && it.optBoolean("is_system") }
+        val role =
+            when {
+                optBoolean("is_superuser") || active.any { it.str("role") == "ADMIN" } -> "管理员"
+                active.any { it.str("role") == "FAMILY" } -> "家庭成员"
+                else -> "自定义权限"
+            }
+        return Link(
+            getLong("id"),
+            str("nickname").ifBlank { str("name").ifBlank { "用户 ${getLong("id")}" } },
+            role,
+            optBoolean("is_superuser"),
+        )
+    }
+
+    suspend fun members() = get("users/?limit=200").rows().map { it.memberInfo() }
+
+    suspend fun member(id: Long) = get("users/$id").memberInfo()
 
     suspend fun role(id: Long, family: Boolean) {
         write("mobile/members/$id", JSONObject().put("family_member", family))

@@ -71,6 +71,7 @@ class HomeTest {
     private val refreshes = AtomicInteger()
     private val tracks = AtomicInteger()
     @Volatile private var enabled = true
+    @Volatile private var nickname = "小麦"
     @Volatile private var member = false
     @Volatile private var failDashboard = false
     @Volatile private var issuedMusic = false
@@ -139,7 +140,7 @@ class HomeTest {
                                 ok(
                                     """{"id":2,"nickname":"小雨","groups":[{"permissions":["MEDIA_DISCOVERY_READ"]}]}"""
                                 )
-                            else ok("""{"id":1,"nickname":"小麦","is_superuser":true,"groups":[]}""")
+                            else ok("""{"id":1,"nickname":"$nickname","is_superuser":true,"groups":[]}""")
                         "dashboard/attention" ->
                             if (failDashboard) MockResponse().setResponseCode(503)
                             else
@@ -317,6 +318,23 @@ class HomeTest {
         waitFor("当前账号只能查看")
         ui.onNodeWithText("暂停追踪").assertDoesNotExist()
         assertEquals(0, writes.get())
+    }
+
+    @Test
+    fun aRenameKeepsTheRepositoryAndNotificationPreference() {
+        signIn()
+        val home = app
+        val repo = home.sessions.current!!
+        home.enable(repo, true)
+        nickname = "新名字"
+        runBlocking { home.sessions.verify(repo) }
+        assertTrue(home.sessions.current === repo)
+        assertTrue(home.optedIn.value)
+        assertEquals(nickname, repo.account.label)
+        member = true
+        runBlocking { home.sessions.verify(repo) }
+        assertFalse(home.sessions.current === repo)
+        assertFalse(home.optedIn.value)
     }
 
     @Test

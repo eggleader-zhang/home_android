@@ -6,7 +6,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 /**
- * One outstanding mutation per account. The marker never contains credentials or a replayable
+ * One outstanding mutation per resource and login generation. The marker never contains credentials or a replayable
  * request.
  */
 class Operations(
@@ -16,27 +16,30 @@ class Operations(
 ) {
     private val lock = Mutex()
 
-    suspend fun pending() = db.pending(owner)?.value()
+    suspend fun pending() = db.pending(owner).firstOrNull()?.value()
+
+    private fun key(p: Pending) = "$owner/${p.type}/${p.id}/${p.hash}"
 
     suspend fun <T> perform(p: Pending, write: suspend () -> T): Change<T> {
         if (!lock.tryLock()) return Change.Rejected("上一项操作尚未完成")
         try {
             ensureCurrent()
-            pending()?.let {
-                return Change.Uncertain(it)
+            val resource = key(p)
+            db.pending(owner).firstOrNull { key(it.value()) == resource }?.let {
+                return Change.Uncertain(it.value())
             }
-            db.start(PendingAction(owner, p.type, p.id, p.hash, p.goal, p.since))
+            db.start(PendingAction(resource, p.type, p.id, p.hash, p.goal, p.since))
             return try {
                 ensureCurrent()
                 val result = write()
                 ensureCurrent()
-                db.finish(owner)
+                db.finish(resource)
                 Change.Applied(result)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (e is Fault && e.status in setOf(400, 401, 403, 404, 409, 422, 429)) {
-                    db.finish(owner)
+                    db.finish(resource)
                     Change.Rejected(e.message)
                 } else Change.Uncertain(p)
             }
@@ -46,13 +49,22 @@ class Operations(
     }
 
     suspend fun resolve(read: suspend (Pending) -> String): String = lock.withLock {
-        val intent = pending() ?: return@withLock "没有待核对的操作"
+        val row = db.pending(owner).firstOrNull() ?: return@withLock "没有待核对的操作"
         ensureCurrent()
-        val current = read(intent)
+        val current =
+            try {
+                read(row.value())
+            } catch (e: Fault) {
+                when (e.status) {
+                    404, 410 -> "资源已不存在或不可见，未重发操作"
+                    403 -> "当前权限无法查看该资源，未重发操作"
+                    else -> throw e
+                }
+            }
         ensureCurrent()
-        db.finish(owner)
+        db.finish(row.owner)
         current
     }
 
-    suspend fun invalidate() = lock.withLock { db.finish(owner) }
+    suspend fun invalidate() = lock.withLock { db.pending(owner).forEach { db.finish(it.owner) } }
 }

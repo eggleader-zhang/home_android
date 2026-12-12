@@ -128,39 +128,40 @@ open class HomeApp : Application() {
 
     fun clearAlert() = notifyService().cancel(ALERT_ID)
 
+    private val inboxSync = InboxSync()
+
     suspend fun fetchMessages(repo: Repository) {
-        if (!repo.mobile || !optedIn.value || !canNotify()) return
-        var cursor = prefs.getLong("cursor", 0L)
-        while (sessions.current === repo && optedIn.value) {
-            val result = repo.inbox(cursor)
-            if (result.items.isEmpty() || sessions.current !== repo || !optedIn.value) return
-            require(result.items.last().id > cursor)
-            cursor = result.items.last().id
-            if (result.items.any { !it.read }) {
-                val manager = notifyService()
-                manager.createNotificationChannel(
-                    NotificationChannel(
-                        INBOX_CHANNEL,
-                        "家庭收件箱",
-                        NotificationManager.IMPORTANCE_DEFAULT,
-                    )
-                )
-                val note =
-                    NotificationCompat.Builder(this, INBOX_CHANNEL)
-                        .setSmallIcon(R.drawable.mark)
-                        .setContentTitle("家庭收件箱")
-                        .setContentText("有新的家庭提醒，点按查看")
-                        .setContentIntent(openApp(true))
-                        .setOnlyAlertOnce(true)
-                        .setAutoCancel(true)
-                        .setVisibility(NotificationCompat.VISIBILITY_SECRET)
-                        .build()
-                if (canNotify() && sessions.current === repo && optedIn.value)
-                    manager.notify(ALERT_ID, note)
+        fun enabled() = sessions.current === repo && repo.mobile && optedIn.value && canNotify()
+        inboxSync.fetch(::enabled, { prefs.getLong("cursor", 0L) }, repo::inbox) { cursor, unread ->
+            sessions.ifCurrent(repo) {
+                if (enabled()) {
+                    if (unread) notifyInbox()
+                    prefs.edit().putLong("cursor", cursor).apply()
+                }
             }
-            if (sessions.current === repo) prefs.edit().putLong("cursor", cursor).apply()
-            if (!result.more) return
         }
+    }
+
+    private fun notifyInbox() {
+        val manager = notifyService()
+        manager.createNotificationChannel(
+            NotificationChannel(
+                INBOX_CHANNEL,
+                "家庭收件箱",
+                NotificationManager.IMPORTANCE_DEFAULT,
+            )
+        )
+        val note =
+            NotificationCompat.Builder(this, INBOX_CHANNEL)
+                .setSmallIcon(R.drawable.mark)
+                .setContentTitle("家庭收件箱")
+                .setContentText("有新的家庭提醒，点按查看")
+                .setContentIntent(openApp(true))
+                .setOnlyAlertOnce(true)
+                .setAutoCancel(true)
+                .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+                .build()
+        if (canNotify() && optedIn.value) manager.notify(ALERT_ID, note)
     }
 }
 

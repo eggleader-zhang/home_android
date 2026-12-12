@@ -44,8 +44,12 @@ interface Cache {
 
     @Query("DELETE FROM Summary WHERE owner = :owner") suspend fun discard(owner: String)
 
-    @Query("SELECT * FROM PendingAction WHERE owner = :owner")
-    suspend fun pending(owner: String): PendingAction?
+    // Also read the unsuffixed key written by version 1.0.0.
+    @Query(
+        "SELECT * FROM PendingAction WHERE owner = :owner " +
+            "OR substr(owner, 1, length(:owner) + 1) = :owner || '/' ORDER BY since, owner"
+    )
+    suspend fun pending(owner: String): List<PendingAction>
 
     @Insert suspend fun start(action: PendingAction)
 

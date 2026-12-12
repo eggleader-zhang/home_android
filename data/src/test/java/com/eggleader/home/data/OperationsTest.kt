@@ -10,7 +10,8 @@ import org.junit.Test
 private class Memory : Cache {
     val rows = mutableMapOf<String, PendingAction>()
 
-    override suspend fun pending(owner: String) = rows[owner]
+    override suspend fun pending(owner: String) =
+        rows.values.filter { it.owner == owner || it.owner.startsWith("$owner/") }.sortedBy { it.since }
 
     override suspend fun start(action: PendingAction) {
         check(rows.put(action.owner, action) == null)
@@ -92,6 +93,21 @@ class OperationsTest {
         val guarded = Operations("a", memory) { if (!valid) throw CancellationException() }
         val result = runCatching { guarded.perform(action) { valid = false } }
         assertTrue(result.exceptionOrNull() is CancellationException)
+        assertNull(ops.pending())
+    }
+
+    @Test
+    fun pendingResourcesAreIndependentAndMissingTargetsRetireWithoutReplay() = runTest {
+        memory.start(PendingAction("one", "tracking", 42, "", true, 10))
+        assertTrue(ops.perform(action) { error("duplicate") } is Change.Uncertain)
+        assertTrue(ops.perform(action.copy(id = 43)) { "other" } is Change.Applied)
+        assertTrue(ops.perform(action.copy(id = 44)) { throw IOException() } is Change.Uncertain)
+        assertEquals(42L, ops.pending()?.id)
+        assertTrue(ops.resolve { throw Fault(404, "gone") }.contains("未重发"))
+        assertEquals(44L, ops.pending()?.id)
+        runCatching { ops.resolve { throw Fault(503, "offline") } }
+        assertEquals(44L, ops.pending()?.id)
+        ops.resolve { throw Fault(403, "forbidden") }
         assertNull(ops.pending())
     }
 

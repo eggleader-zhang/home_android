@@ -156,7 +156,7 @@ fun Shell(ws: Workspace, mode: String, design: String, logout: () -> Unit) {
     val tabs =
         listOf(Page.Home, Page.Hub, Page.Library, Page.Music, Page.Settings).filter(ws.repo::maySee)
     val page = route.page
-    val canWrite = !writing && pending == null && feed.error.isBlank() && !feed.busy
+    val canWrite = !writing && feed.error.isBlank() && !feed.busy
     BackHandler(enabled = page != Page.Home) { ws.back() }
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(notice) {

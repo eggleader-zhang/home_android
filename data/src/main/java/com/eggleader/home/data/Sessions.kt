@@ -209,13 +209,16 @@ class Sessions(
                 lifecycle.withLock {
                     if (current !== repo) return@withLock
                     if (account.id != repo.account.id) return@withLock forget("账号已更改，请重新登录")
-                    if (account != repo.account) {
+                    if (account.permissions != repo.account.permissions) {
                         state.value = Gate.Checking
                         repo.close()
                         records.clear()
                         onClosed(repo.sid)
                         publish(requireNotNull(identity), account)
-                    } else repo.offline.value = false
+                    } else {
+                        repo.account = account
+                        repo.offline.value = false
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -229,6 +232,11 @@ class Sessions(
                 repo.verifying.unlock()
             }
         }
+
+    /** Keep the last ownership check and a local side effect atomic with logout. */
+    suspend fun ifCurrent(repo: Repository, block: () -> Unit) = lifecycle.withLock {
+        if (current === repo) block()
+    }
 
     suspend fun logout() =
         withContext(NonCancellable + Dispatchers.IO) {

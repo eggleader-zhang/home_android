@@ -19,7 +19,7 @@ data class Phase(val id: String = "", val state: String = "")
 
 class Repository
 internal constructor(
-    val account: Account,
+    account: Account,
     internal val api: HomeApi,
     val sid: String,
     val installation: String,
@@ -27,6 +27,10 @@ internal constructor(
     val generation: String,
     private val db: Cache,
 ) {
+    @Volatile
+    var account = account
+        internal set
+
     val mobile
         get() = sid.isNotEmpty()
 
@@ -44,8 +48,8 @@ internal constructor(
 
     private val operations = Operations(generation, db, ::checkSession)
     private val dashboard = Mutex()
-    private val phases = MutableStateFlow<Map<String, String>>(emptyMap())
-    val currentPhase = MutableStateFlow(Phase())
+    private val phases = RefreshPhases(scope)
+    val currentPhase = phases.current
 
     fun maySee(page: Page) =
         account.maySee(page) &&
@@ -142,16 +146,7 @@ internal constructor(
                             is Live.Devices -> event.items
                             is Live.Usage -> event.items
                             is Live.Phase -> {
-                                phases.update {
-                                    (it + (event.id to event.state))
-                                        .entries
-                                        .toList()
-                                        .takeLast(16)
-                                        .associate { p -> p.toPair() }
-                                }
-                                currentPhase.update {
-                                    if (it.id == event.id) Phase(it.id, event.state) else it
-                                }
+                                phases.receive(event)
                                 return@collect
                             }
                         }
@@ -171,7 +166,7 @@ internal constructor(
             emit(previous.copy(live = false, note = "连接中断，数据可能过期"))
             // Read only while disconnected. An earlier REST read can never overwrite a later event.
             try {
-                val snapshot = if (kind == "usage") api.usage() else api.devices()
+                val snapshot = if (kind == "usage") api.usage(phases::receive) else api.devices()
                 previous = StreamState(snapshot, false, "快照 · 正在重连")
                 emit(previous)
             } catch (e: CancellationException) {
@@ -192,7 +187,7 @@ internal constructor(
 
     suspend fun requestRefresh() {
         val id = api.refreshAi()
-        currentPhase.value = Phase(id, phases.value[id] ?: "已受理")
+        phases.follow(id)
     }
 
     suspend fun pending() = operations.pending()
@@ -246,7 +241,7 @@ internal constructor(
                     } ?: "此下载任务已不在列表"
             "device" ->
                 if (api.sessions().any { digest(it.id) == p.hash }) "该设备仍在线" else "该设备已不在会话列表"
-            "role" -> api.members().first { it.id == p.id }.let { "${it.label} · 当前身份为${it.role}" }
+            "role" -> api.member(p.id).let { "${it.label} · 当前身份为${it.role}" }
             else -> throw Fault(0, "无法核对，请重新登录")
         }
     }
@@ -255,7 +250,7 @@ internal constructor(
         scope.cancel()
         api.transport.clear()
         dashboard.withLock { db.discard(generation) }
-        phases.value = emptyMap()
+        phases.clear()
     }
 }
 

@@ -230,6 +230,10 @@ fun friendlyState(state: String) =
         "working",
         "running",
         "busy" -> "运行中"
+        "querying" -> "查询中"
+        "transferring" -> "正在同步"
+        "done" -> "已完成"
+        "partial" -> "部分完成"
         "waiting_input" -> "等待输入"
         "stale" -> "数据已过期"
         "error",
