@@ -107,7 +107,9 @@ internal class OfflineMusic(private val app: HomeApp) {
 
     private fun savedOwner() = runCatching {
         pointer.readText()
-    }.getOrNull()?.takeIf { it.matches(Regex("[a-f0-9]{64}")) }
+    }
+        .getOrNull()
+        ?.takeIf { it.matches(Regex("[a-f0-9]{64}")) }
 
     @Synchronized
     private fun bind(id: String, online: Boolean) {
@@ -389,7 +391,7 @@ internal class OfflineMusic(private val app: HomeApp) {
                         OneTimeWorkRequestBuilder<MusicWorker>()
                             .setConstraints(
                                 Constraints.Builder()
-                                    .setRequiredNetworkType(NetworkType.CONNECTED)
+                                    .setRequiredNetworkType(app.musicNetworkType)
                                     .setRequiresStorageNotLow(true)
                                     .build()
                             )
@@ -420,6 +422,7 @@ internal class OfflineMusic(private val app: HomeApp) {
     }
 
     private fun allowedNetwork(): Boolean {
+        if (app.musicNetworkType == NetworkType.NOT_REQUIRED) return true
         val manager = network ?: return false
         val cap = manager.getNetworkCapabilities(manager.activeNetwork) ?: return false
         return !cache.value.wifi || cap.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)

@@ -62,6 +62,9 @@ open class HomeApp : Application() {
     val optedIn by lazy { MutableStateFlow(prefs.getBoolean("notify", false)) }
     val pushStatus by lazy { MutableStateFlow(prefs.getString("delivery", "").orEmpty()) }
 
+    internal open val musicNetworkType: NetworkType
+        get() = NetworkType.CONNECTED
+
     internal open fun screenProtected() =
         getSystemService(KeyguardManager::class.java)?.isDeviceSecure == true
 

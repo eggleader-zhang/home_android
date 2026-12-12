@@ -34,6 +34,10 @@ class HomeRunner : AndroidJUnitRunner() {
 class TestApp : HomeApp() {
     override fun screenProtected() = true
 
+    // The fixture streams over loopback. The CI emulator deliberately has no external network.
+    override val musicNetworkType
+        get() = androidx.work.NetworkType.NOT_REQUIRED
+
     lateinit var client: OkHttpClient
 
     override fun transport(url: String) = Transport(url, client)
