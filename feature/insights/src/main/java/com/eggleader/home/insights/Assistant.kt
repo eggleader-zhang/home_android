@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.*
 
 @Composable
 internal fun Ask(i: Insights) {
+    val tokens = LocalHomeTokens.current
     val focus = androidx.compose.ui.platform.LocalFocusManager.current
     val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     var text by remember(i) { mutableStateOf("") }
@@ -43,7 +44,7 @@ internal fun Ask(i: Insights) {
                 }
             }
     }
-    SurfaceCard {
+    HomeCard(accentBarColor = tokens.accent) {
         Section("问一问", "在本机识别提问，只发送查询类型、时段和所选作品。不会保存对话。")
         OutlinedTextField(
             text,
@@ -64,7 +65,7 @@ internal fun Ask(i: Insights) {
                 androidx.compose.foundation.text.KeyboardActions(onSearch = { submit(text) }),
         )
         Button({ submit(text) }, enabled = text.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
-            Text("查询")
+            Text("查询", color = tokens.textOnAccent)
         }
         Detail(reason, true)
         if (question != null)
@@ -72,7 +73,7 @@ internal fun Ask(i: Insights) {
                 text = ""
                 question = null
             }) {
-                Text("换个问题")
+                Text("换个问题", color = tokens.accent)
             }
         else
             Topic.entries
@@ -158,10 +159,15 @@ internal fun Ask(i: Insights) {
                         SurfaceCard {
                             Section(group.text("group"), "只在同组内按已观测消耗排序")
                             group.rows("leaders").forEachIndexed { n, e ->
-                                Text(
-                                    "${n+1}   " + e.text("name") + " · " + e.amount(),
-                                    fontWeight = FontWeight.Medium,
-                                )
+                    Text(
+                        "${n+1}   " + e.text("name") + " · " + e.amount(),
+                        fontWeight = FontWeight.Medium,
+                        style =
+                            MaterialTheme.typography.bodyMedium.copy(
+                                fontFamily = HomeMonoFont
+                            ),
+                        color = tokens.textPrimary,
+                    )
                                 Detail(
                                     e.text("provider") +
                                         " · " +
@@ -173,10 +179,11 @@ internal fun Ask(i: Insights) {
                                 )
                             }
                             TextButton({
-                                i.days = q.days
-                                i.tab = "用量趋势"
-                            }) {
-                                Text("查看用量趋势")
+                            i.days = q.days
+                                i.trendTab = "用量趋势"
+                                i.tab = "趋势日报"
+                        }) {
+                                Text("查看用量趋势", color = tokens.accent)
                             }
                         }
                     }
@@ -189,25 +196,51 @@ internal fun Ask(i: Insights) {
 @Composable
 fun AskShortcut(i: Insights, open: () -> Unit) {
     if (!i.family.supports("insights")) return
+    val tokens = LocalHomeTokens.current
     val hub = i.family.can("HOME_HUB_READ")
     if (!hub && (!i.family.can("MEDIA_DISCOVERY_READ") || !i.family.supports("media"))) return
     var show by remember { mutableStateOf(false) }
-    OutlinedButton(
-        {
+    HomeCard(
+        accentBarColor = tokens.accent,
+        onClick = {
             if (hub) {
                 i.tab = "问一问"
                 open()
             } else show = true
         },
-        Modifier.fillMaxWidth(),
     ) {
-        Icon(Icons.Rounded.QuestionAnswer, null)
-        Spacer(Modifier.width(10.dp))
-        Text("问一问")
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(Icons.Rounded.QuestionAnswer, null, tint = tokens.accent)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    "问一问",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = tokens.textPrimary,
+                )
+                Text(
+                    "本机识别只读查询，不保存对话",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tokens.textSecondary,
+                )
+            }
+            Icon(
+                Icons.Rounded.ChevronRight,
+                null,
+                tint = tokens.textSecondary,
+            )
+        }
     }
     if (show)
         AlertDialog(
             onDismissRequest = { show = false },
+            containerColor = tokens.bgDialog,
+            shape =
+                androidx.compose.foundation.shape.RoundedCornerShape(tokens.cardRadius),
             text = {
                 Column(
                     Modifier.verticalScroll(rememberScrollState()),
@@ -216,6 +249,8 @@ fun AskShortcut(i: Insights, open: () -> Unit) {
                     Ask(i)
                 }
             },
-            confirmButton = { TextButton({ show = false }) { Text("关闭") } },
+            confirmButton = {
+                TextButton({ show = false }) { Text("关闭", color = tokens.accent) }
+            },
         )
 }

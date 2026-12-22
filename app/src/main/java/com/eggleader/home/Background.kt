@@ -10,6 +10,7 @@ import android.os.Build
 import android.widget.RemoteViews
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.edit
 import androidx.work.*
 import com.eggleader.home.data.*
 import com.eggleader.home.model.*
@@ -27,6 +28,10 @@ private const val PERIODIC = "home-summary"
 private const val IMMEDIATE = "home-wake"
 private const val WIDGET_UPDATE = "home-widget"
 private const val INBOX_ACTION = "com.eggleader.home.OPEN_INBOX"
+// 小组件轻量主题镜像，避免在 RemoteViews 构建时访问 DataStore 或 :data 内部实现。
+private const val WIDGET_PREFS = "home_widget_prefs"
+private const val WIDGET_DESIGN = "design"
+private const val WIDGET_LIQUID = "liquid"
 private val network = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
 
 private fun Context.work() = WorkManager.getInstance(this)
@@ -224,16 +229,29 @@ class HomeSync(context: Context, params: WorkerParameters) : CoroutineWorker(con
 class HomeWidget : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
         draw(context, null)
-        context
-            .work()
-            .enqueueUniqueWork(
-                WIDGET_UPDATE,
-                ExistingWorkPolicy.KEEP,
-                OneTimeWorkRequestBuilder<HomeSync>().setConstraints(network).build(),
-            )
+        context.enqueueWidgetUpdate()
     }
 
     companion object {
+        /** 写入当前外观镜像；风格发生变化且存在小组件时立即重绘并触发摘要同步。 */
+        fun mirrorTheme(context: Context, design: String) {
+            val app = context.applicationContext
+            val prefs = app.getSharedPreferences(WIDGET_PREFS, Context.MODE_PRIVATE)
+            val liquid = design == "liquid"
+            val changed =
+                prefs.getString(WIDGET_DESIGN, null) != design ||
+                    prefs.getBoolean(WIDGET_LIQUID, false) != liquid
+            if (!changed) return
+            prefs.edit {
+                putString(WIDGET_DESIGN, design)
+                putBoolean(WIDGET_LIQUID, liquid)
+            }
+            if (exists(app)) {
+                draw(app, null)
+                app.enqueueWidgetUpdate()
+            }
+        }
+
         fun exists(context: Context) =
             AppWidgetManager.getInstance(context)
                 .getAppWidgetIds(ComponentName(context, HomeWidget::class.java))
@@ -249,6 +267,22 @@ class HomeWidget : AppWidgetProvider() {
 
         internal fun views(context: Context, snapshot: Snapshot<Attention>?): RemoteViews {
             val views = RemoteViews(context.packageName, R.layout.widget)
+            val prefs = context.getSharedPreferences(WIDGET_PREFS, Context.MODE_PRIVATE)
+            val liquid =
+                prefs.getBoolean(WIDGET_LIQUID, false) ||
+                    prefs.getString(WIDGET_DESIGN, null) == "liquid"
+            // 根据当前外观切换背景与文字配色：Cyberpunk 青色强调，Liquid 蓝白玻璃。
+            views.setInt(
+                R.id.widget,
+                "setBackgroundResource",
+                if (liquid) R.drawable.widget_bg_liquid else R.drawable.widget_bg_cyber,
+            )
+            val titleColor = (if (liquid) 0xFF91B9FF else 0xFF42E8E0).toInt()
+            val summaryColor = (if (liquid) 0xFFEEF3FC else 0xFFE5F3F5).toInt()
+            val timeColor = (if (liquid) 0xFFBFCBDF else 0xFFADBBC9).toInt()
+            views.setTextColor(R.id.title, titleColor)
+            views.setTextColor(R.id.summary, summaryColor)
+            views.setTextColor(R.id.time, timeColor)
             views.setOnClickPendingIntent(R.id.widget, context.openApp(false))
             if (snapshot != null) {
                 val data = snapshot.data
@@ -268,6 +302,16 @@ class HomeWidget : AppWidgetProvider() {
             return views
         }
     }
+}
+
+/** 触发一次小组件摘要同步任务。 */
+private fun Context.enqueueWidgetUpdate() {
+    work()
+        .enqueueUniqueWork(
+            WIDGET_UPDATE,
+            ExistingWorkPolicy.KEEP,
+            OneTimeWorkRequestBuilder<HomeSync>().setConstraints(network).build(),
+        )
 }
 
 class HomePush : PushService() {

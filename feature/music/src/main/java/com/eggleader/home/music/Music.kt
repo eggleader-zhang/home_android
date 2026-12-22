@@ -5,6 +5,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -12,6 +13,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -25,6 +27,9 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import org.json.JSONObject
 
+/** 离线音乐配额：与服务端及离线管理页保持一致。 */
+internal const val OFFLINE_QUOTA_BYTES = 2L * 1024 * 1024 * 1024
+
 @Composable
 internal fun Group(content: @Composable ColumnScope.() -> Unit) =
     Column(
@@ -35,6 +40,7 @@ internal fun Group(content: @Composable ColumnScope.() -> Unit) =
 
 @Composable
 internal fun Step(page: Int, more: Boolean, select: (Int) -> Unit) {
+    val tokens = LocalHomeTokens.current
     if (page > 0 || more)
         Row(
             Modifier.fillMaxWidth(),
@@ -42,56 +48,50 @@ internal fun Step(page: Int, more: Boolean, select: (Int) -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             TextButton({ select(page - 1) }, enabled = page > 0) { Text("上一页") }
-            Detail("第 ${page+1} 页")
+            Text(
+                "第 ${page+1} 页",
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = HomeMonoFont),
+                color = tokens.textSecondary,
+            )
             TextButton({ select(page + 1) }, enabled = more) { Text("下一页") }
         }
 }
 
 @Composable
 fun MusicScreen(st: Studio) {
+    val tokens = LocalHomeTokens.current
     val state by st.audio.state.collectAsStateWithLifecycle()
     val p = st.top
     BackHandler(enabled = st.full || p != null) { st.back() }
     if (st.full) PlayerSheet(st, state)
     MusicDialogs(st)
     val key = p ?: Shelf(st.tab)
-    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (p == null)
-            Chips(listOf("推荐", "曲库", "收藏", "歌单", "最近", "离线").map { it to it }, st.tab) {
-                st.tab = it
-            }
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (p == null) {
+            // 音乐中心顶层标题：Cyberpunk 等宽眉标 + Liquid Glass 柔和标题。
+            HomePageHeader(
+                eyebrow = "AUDIO / PLEX STUDIO",
+                title = "音乐中心",
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                rightContent = {
+                    HomeBadge(
+                        text = if (state.playing) "播放中" else "待播放",
+                        color = if (state.playing) tokens.success else tokens.textTertiary,
+                        dot = state.playing,
+                        mono = true,
+                    )
+                },
+            )
+            HomeSectionTabs(
+                items = listOf("推荐", "曲库", "收藏", "歌单", "最近", "离线"),
+                selected = st.tab,
+                label = { it },
+                onSelect = { st.tab = it },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
         if (st.busy || state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (state.error.isNotBlank()) FailureLine(state.error) { st.audio.toggle() }
-        if (state.title.isNotBlank())
-            SurfaceCard(click = { st.full = true }) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Artwork(st.api, state.song?.artwork.orEmpty(), Modifier.size(46.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            state.title,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Detail(
-                            if (state.restored) "继续收听 · " + stampTime(state.position)
-                            else state.artist
-                        )
-                    }
-                    IconButton(st.audio::toggle) {
-                        Icon(
-                            if (state.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            "播放或暂停",
-                        )
-                    }
-                    IconButton({ st.open(Shelf("播放队列")) }) {
-                        Icon(Icons.Rounded.QueueMusic, "查看队列")
-                    }
-                }
-            }
         key(key) {
             LazyColumn(
                 Modifier.fillMaxSize(),
@@ -101,6 +101,7 @@ fun MusicScreen(st: Studio) {
             ) {
                 when (key.name) {
                     "推荐" -> {
+                        item { MusicHero(st) }
                         item { Summary(st, "继续收听", "history?limit=3", "最近") }
                         item { Recent(st) }
                         item { Summary(st, "常听", "history?sort=frequent&limit=5", "最近") }
@@ -128,7 +129,11 @@ fun MusicScreen(st: Studio) {
                                 extra = {
                                     Reorder(index, state.queue.size, st.audio::move)
                                     IconButton({ st.audio.remove(index) }) {
-                                        Icon(Icons.Rounded.RemoveCircleOutline, "移出队列")
+                                        Icon(
+                                            Icons.Rounded.RemoveCircleOutline,
+                                            "移出队列",
+                                            tint = tokens.textSecondary,
+                                        )
                                     }
                                 },
                             )
@@ -140,10 +145,166 @@ fun MusicScreen(st: Studio) {
     }
 }
 
+/** Plex 音乐 Hero 卡片：曲库状态、离线配额进度与关键能力徽标。 */
+@Composable
+private fun MusicHero(st: Studio) {
+    val tokens = LocalHomeTokens.current
+    val cache by st.audio.cache.collectAsStateWithLifecycle()
+    var serverLine by remember { mutableStateOf("正在读取 Plex 音乐服务状态…") }
+    LaunchedEffect(st.refresh) {
+        try {
+            val servers = st.api.read("music/servers").rows()
+            val first = servers.firstOrNull()
+            val name = first?.text("name").orEmpty().trim()
+            val status = first?.text("status").orEmpty().trim()
+            serverLine =
+                if (servers.isEmpty())
+                    "尚未连接 Plex 音乐服务，请先在家庭服务中配置并授权。"
+                else
+                    listOf(
+                            "当前曲库 · " + name.ifBlank { "Plex 音乐服务" },
+                            status.ifBlank { "已连接" },
+                            if (servers.size > 1) "${servers.size} 个服务" else "",
+                        )
+                        .filter { it.isNotBlank() }
+                        .joinToString(" · ")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // 403/404 等接口不可用时优雅降级为待核对文案，不展示红屏报错卡。
+            serverLine = "曲库状态待核对 · 接口暂不可用"
+        }
+    }
+    val usedFraction =
+        (cache.used.toFloat() / OFFLINE_QUOTA_BYTES.toFloat()).coerceIn(0f, 1f)
+    val shape = RoundedCornerShape(if (tokens.isLiquid) 28.dp else tokens.cardRadius)
+    Box(
+        Modifier.fillMaxWidth()
+            .clip(shape)
+            .background(if (tokens.isLiquid) tokens.bgSurface else tokens.bgCard)
+            .border(1.dp, tokens.border, shape)
+            .then(
+                if (!tokens.isLiquid) Modifier.cyberFocusFrame(tokens.accent, tokens.danger)
+                else Modifier
+            )
+    ) {
+        Column(
+            Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(
+                    Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Text(
+                        "PLEX MUSIC",
+                        style =
+                            MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = HomeMonoFont,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                        color = if (tokens.isLiquid) tokens.textTertiary else tokens.accent,
+                    )
+                    Text(
+                        "家庭曲库",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = tokens.textPrimary,
+                    )
+                }
+                HomeBadge(
+                    text = if (cache.secure) "离线已加密" else "离线未启用",
+                    color = if (cache.secure) tokens.success else tokens.warning,
+                    dot = true,
+                    mono = true,
+                )
+            }
+            Text(
+                serverLine,
+                style = MaterialTheme.typography.bodyMedium,
+                color =
+                    if (
+                        serverLine.startsWith("曲库状态待核对") ||
+                            serverLine.startsWith("尚未连接")
+                    )
+                        tokens.warning
+                    else tokens.textSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "离线曲库",
+                    style =
+                        MaterialTheme.typography.labelSmall.copy(fontFamily = HomeMonoFont),
+                    color = tokens.textSecondary,
+                )
+                Text(
+                    "已离线 ${cache.songs.size} 首 · ${bytes(cache.used)} / 2 GB",
+                    style =
+                        MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = HomeMonoFont,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                    color = tokens.accent,
+                )
+            }
+            HomeProgressBar(
+                progress = usedFraction,
+                color = tokens.accent,
+                modifier = Modifier.fillMaxWidth(),
+                height = 6.dp,
+            )
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                HomeBadge(
+                    text = if (cache.wifi) "仅 Wi-Fi" else "允许移动数据",
+                    color = if (cache.wifi) tokens.success else tokens.warning,
+                    dot = true,
+                    mono = true,
+                )
+                HomeBadge(
+                    text = "Android Auto 就绪",
+                    color = tokens.accent,
+                    dot = true,
+                    mono = true,
+                )
+                if (cache.secure) HomeBadge(text = "本机加密", color = tokens.purple, mono = true)
+                if (cache.busy)
+                    HomeBadge(text = "正在下载", color = tokens.warning, dot = true, mono = true)
+            }
+            if (cache.message.isNotBlank())
+                Text(
+                    cache.message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.textSecondary,
+                )
+            Row(Modifier.horizontalScroll(rememberScrollState())) {
+                TextButton({ st.tab = "离线" }) { Text("管理离线", color = tokens.accent) }
+                TextButton({ st.tab = "曲库" }) { Text("浏览曲库", color = tokens.accent) }
+                TextButton({ st.tab = "最近" }) { Text("最近播放", color = tokens.accent) }
+            }
+        }
+    }
+}
+
 @Composable
 private fun Summary(st: Studio, label: String, suffix: String, tab: String) {
+    val tokens = LocalHomeTokens.current
     Group {
-        Headline(label, extra = { TextButton({ st.tab = tab }) { Text("全部") } })
+        Headline(label, extra = { TextButton({ st.tab = tab }) { Text("全部", color = tokens.accent) } })
         Remote(st.api, "mobile/music/$suffix", st.refresh) { r ->
             if (r.rows().isEmpty()) Detail(if (label == "继续收听") "还没有听歌记录，可从曲库选择歌曲" else "暂无内容")
             else Strip(st, r.rows())
@@ -153,8 +314,9 @@ private fun Summary(st: Studio, label: String, suffix: String, tab: String) {
 
 @Composable
 private fun Recent(st: Studio) {
+    val tokens = LocalHomeTokens.current
     Group {
-        Headline("最近添加", extra = { TextButton({ st.tab = "曲库" }) { Text("选择音乐库") } })
+        Headline("最近添加", extra = { TextButton({ st.tab = "曲库" }) { Text("选择音乐库", color = tokens.accent) } })
         Remote(st.api, "music/servers", st.refresh) { r ->
             val server = r.rows().firstOrNull()?.getLong("id")
             if (server == null) Detail("暂无可用的 Plex 音乐服务")
@@ -179,41 +341,73 @@ private fun Recent(st: Studio) {
 
 @Composable
 private fun Strip(st: Studio, raw: List<JSONObject>) {
+    val tokens = LocalHomeTokens.current
     val rows = raw.filter { it.optLong("server_id") > 0 && it.optLong("id") > 0 }
+    if (rows.isEmpty()) {
+        Detail("暂无内容")
+        return
+    }
     LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         itemsIndexed(rows) { i, r ->
             val song = r.song()
-            Column(
-                Modifier.width(126.dp).clickable { st.menu = song },
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Box {
-                    Artwork(st.api, song.artwork, Modifier.size(126.dp), song.version)
-                    FilledTonalIconButton(
-                        {
-                            st.audio.play(
-                                rows.map { it.song() },
-                                i,
-                                if (r.optBoolean("done")) 0 else r.optLong("position"),
+            val done = r.optBoolean("done")
+            val position = r.optLong("position")
+            Box(Modifier.width(148.dp)) {
+                HomeCard(
+                    accentBarColor =
+                        if (!done && position > 0) tokens.accent else tokens.border,
+                    onClick = { st.menu = song },
+                ) {
+                    Box(Modifier.fillMaxWidth()) {
+                        Artwork(
+                            st.api,
+                            song.artwork,
+                            Modifier.fillMaxWidth().aspectRatio(1f),
+                            song.version,
+                        )
+                        if (!done && position > 0)
+                            HomeBadge(
+                                text = "续播",
+                                color = tokens.accent,
+                                modifier = Modifier.align(Alignment.TopStart).padding(6.dp),
+                                dot = true,
+                                mono = true,
                             )
-                        },
-                        Modifier.align(Alignment.BottomEnd).padding(4.dp),
-                    ) {
-                        Icon(Icons.Rounded.PlayArrow, "播放" + song.title)
+                        FilledTonalIconButton(
+                            {
+                                st.audio.play(
+                                    rows.map { it.song() },
+                                    i,
+                                    if (done) 0 else position,
+                                )
+                            },
+                            Modifier.align(Alignment.BottomEnd).padding(6.dp).size(36.dp),
+                            colors =
+                                IconButtonDefaults.filledTonalIconButtonColors(
+                                    containerColor = tokens.accent,
+                                    contentColor = tokens.textOnAccent,
+                                ),
+                        ) {
+                            Icon(Icons.Rounded.PlayArrow, "播放" + song.title)
+                        }
                     }
+                    Text(
+                        song.title,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        fontWeight = FontWeight.SemiBold,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = tokens.textPrimary,
+                    )
+                    Text(
+                        song.artist,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style =
+                            MaterialTheme.typography.labelSmall.copy(fontFamily = HomeMonoFont),
+                        color = tokens.textSecondary,
+                    )
                 }
-                Text(
-                    song.title,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    song.artist,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.bodySmall,
-                )
             }
         }
     }
@@ -221,37 +415,46 @@ private fun Strip(st: Studio, raw: List<JSONObject>) {
 
 @Composable
 private fun Collection(st: Studio, history: Boolean) {
+    val tokens = LocalHomeTokens.current
     var page by rememberSaveable { mutableIntStateOf(0) }
     var sort by rememberSaveable { mutableStateOf("recent") }
     val url = "mobile/music/" + if (history) "history" else "favorites"
     Group {
         if (history)
-            Chips(listOf("recent" to "最近播放", "frequent" to "常听"), sort) {
-                sort = it
-                page = 0
-            }
+            HomeSectionTabs(
+                items = listOf("recent", "frequent"),
+                selected = sort,
+                label = { if (it == "recent") "最近播放" else "常听" },
+                onSelect = {
+                    sort = it
+                    page = 0
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
         Remote(
             st.api,
             url + "?offset=${page*30}&limit=30" + if (history) "&sort=$sort" else "",
             st.refresh,
         ) { r ->
             if (history) {
-                Toggle("保留近 90 天的收听记录", r.optBoolean("enabled")) {
-                    st.run {
-                        st.api.write("$url/settings", json("enabled" to it), "PUT")
-                        st.reload()
-                    }
-                }
-                TextButton({
-                    st.ask("清空收听记录", "将删除本人所有设备同步的记录，收藏和歌单会保留。") {
+                HomeCard {
+                    Toggle("保留近 90 天的收听记录", r.optBoolean("enabled")) {
                         st.run {
-                            st.api.write(url, json(), "DELETE")
-                            page = 0
+                            st.api.write("$url/settings", json("enabled" to it), "PUT")
                             st.reload()
                         }
                     }
-                }) {
-                    Text("清空记录")
+                    TextButton({
+                        st.ask("清空收听记录", "将删除本人所有设备同步的记录，收藏和歌单会保留。") {
+                            st.run {
+                                st.api.write(url, json(), "DELETE")
+                                page = 0
+                                st.reload()
+                            }
+                        }
+                    }) {
+                        Text("清空记录", color = tokens.danger)
+                    }
                 }
             }
             Songs(st, r.rows(), "单曲", history)
@@ -262,6 +465,8 @@ private fun Collection(st: Studio, history: Boolean) {
 
 @Composable
 private fun Catalog(st: Studio, p: Shelf) {
+    val tokens = LocalHomeTokens.current
+    val shape = RoundedCornerShape(tokens.controlRadius)
     val server = p.server
     Group {
         if (p.title.isNotEmpty()) Section(p.title)
@@ -275,11 +480,39 @@ private fun Catalog(st: Studio, p: Shelf) {
                 r.rows().forEach { entry ->
                     val id = entry.getLong("id")
                     val name = entry.text("name")
-                    ActionLine(name, "", if (server == 0L) "音乐库" else "浏览") {
-                        st.open(
-                            if (server == 0L) Shelf("音乐库", id, title = name)
-                            else Shelf("分类", server, id, title = name)
-                        )
+                    HomeCard(
+                        accentBarColor = tokens.accent,
+                        onClick = {
+                            st.open(
+                                if (server == 0L) Shelf("音乐库", id, title = name)
+                                else Shelf("分类", server, id, title = name)
+                            )
+                        },
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Column(
+                                Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = tokens.textPrimary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Detail(entry.text("type").ifBlank { if (server == 0L) "音乐库" else "音乐服务" })
+                            }
+                            HomeBadge(
+                                text = if (server == 0L) "音乐库" else "浏览",
+                                color = tokens.accent,
+                                mono = true,
+                            )
+                        }
                     }
                 }
             }
@@ -306,16 +539,43 @@ private fun Catalog(st: Studio, p: Shelf) {
                 { text = it.take(150) },
                 Modifier.fillMaxWidth(),
                 singleLine = true,
+                shape = shape,
                 label = { Text("搜索当前音乐库") },
+                colors =
+                    OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = tokens.textPrimary,
+                        unfocusedTextColor = tokens.textPrimary,
+                        focusedContainerColor = tokens.bgInput,
+                        unfocusedContainerColor = tokens.bgInput,
+                        cursorColor = tokens.accent,
+                        focusedBorderColor = tokens.accent,
+                        unfocusedBorderColor = tokens.border,
+                    ),
             )
-            Chips(listOf("artist" to "艺术家", "album" to "专辑", "track" to "歌曲"), type) {
-                type = it
-                page = 0
-            }
-            Chips(listOf("title" to "名称", "year" to "年份", "recent" to "最近添加"), sort) {
-                sort = it
-                page = 0
-            }
+            HomeSectionTabs(
+                items = listOf("artist", "album", "track"),
+                selected = type,
+                label =
+                    mapOf("artist" to "艺术家", "album" to "专辑", "track" to "歌曲")
+                        .let { names -> { key: String -> names[key] ?: key } },
+                onSelect = {
+                    type = it
+                    page = 0
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            HomeSectionTabs(
+                items = listOf("title", "year", "recent"),
+                selected = sort,
+                label =
+                    mapOf("title" to "名称", "year" to "年份", "recent" to "最近添加")
+                        .let { names -> { key: String -> names[key] ?: key } },
+                onSelect = {
+                    sort = it
+                    page = 0
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
         val path =
             if (root)
@@ -339,7 +599,7 @@ private fun Catalog(st: Studio, p: Shelf) {
                                 st.audio.preview(all, "专辑 · " + p.title + " #$server/${p.id}")
                         }
                     }) {
-                        Text("离线整张专辑")
+                        Text("离线整张专辑", color = tokens.accent)
                     }
                 }
                 rows.forEach { it.put("server_id", server) }
@@ -355,28 +615,52 @@ private fun Catalog(st: Studio, p: Shelf) {
                 for (row in rows) {
                     val name = row.text("title")
                     val next = if (type == "artist") "艺术家" else "专辑"
-                    SurfaceCard(
-                        click = {
+                    HomeCard(
+                        accentBarColor = tokens.border,
+                        onClick = {
                             st.open(Shelf(next, server, p.library, row.text("id"), name, type))
-                        }
+                        },
                     ) {
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Artwork(st.api, row.text("cover_url"), Modifier.size(64.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(name, fontWeight = FontWeight.SemiBold)
-                                Detail(
+                            Column(
+                                Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = tokens.textPrimary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val meta =
                                     listOf(
                                             row.text("artist").takeIf { it != name }.orEmpty(),
                                             row.text("year"),
                                         )
                                         .filter(String::isNotBlank)
                                         .joinToString(" · ")
-                                )
+                                if (meta.isNotBlank())
+                                    Text(
+                                        meta,
+                                        style =
+                                            MaterialTheme.typography.labelSmall.copy(
+                                                fontFamily = HomeMonoFont
+                                            ),
+                                        color = tokens.textSecondary,
+                                    )
                             }
-                            Icon(Icons.Rounded.ChevronRight, "打开$next")
+                            HomeBadge(text = next, color = tokens.accent, mono = true)
+                            Icon(
+                                Icons.Rounded.ChevronRight,
+                                "打开$next",
+                                tint = tokens.textSecondary,
+                            )
                         }
                     }
                 }
@@ -388,6 +672,7 @@ private fun Catalog(st: Studio, p: Shelf) {
 
 @Composable
 internal fun Songs(st: Studio, rows: List<JSONObject>, group: String, history: Boolean = false) {
+    val tokens = LocalHomeTokens.current
     if (rows.isEmpty()) {
         Detail("还没有曲目")
         return
@@ -397,7 +682,11 @@ internal fun Songs(st: Studio, rows: List<JSONObject>, group: String, history: B
     val choices = if (selected.isEmpty()) tracks else tracks.filterIndexed { i, _ -> i in selected }
     Row(Modifier.horizontalScroll(rememberScrollState())) {
         TextButton({ st.audio.play(choices, 0) }) {
-            Text(if (selected.isEmpty()) "播放本页" else "播放选中 ${selected.size} 首")
+            Text(
+                if (selected.isEmpty()) "播放本页" else "播放选中 ${selected.size} 首",
+                color = tokens.accent,
+                fontWeight = FontWeight.Bold,
+            )
         }
         TextButton({ st.addTo = choices }) { Text("加入歌单") }
         if (st.api.supports("offline_music"))
@@ -432,53 +721,65 @@ internal fun TrackRow(
     note: String = "",
     extra: @Composable RowScope.() -> Unit = { More(st, song) },
 ) {
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 70.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    val tokens = LocalHomeTokens.current
+    HomeCard(
+        accentBarColor = if (active) tokens.accent else null,
     ) {
-        Box(Modifier.size(52.dp).clickable { st.menu = song }) {
-            Artwork(
-                st.api,
-                if (song.offline) "" else song.artwork,
-                Modifier.fillMaxSize(),
-                song.version,
-            )
-        }
-        Column(
-            Modifier.weight(1f)
-                .clickable(onClick = play)
-                .padding(horizontal = 10.dp, vertical = 10.dp)
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 64.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                song.title,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                fontWeight = FontWeight.SemiBold,
-                color =
-                    if (active) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-                listOf(song.artist, note.ifEmpty { stampTime(song.duration) })
-                    .filter(String::isNotBlank)
-                    .joinToString(" · "),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall,
-            )
+            Box(
+                Modifier.size(50.dp).clip(RoundedCornerShape(tokens.controlRadius)).clickable {
+                    st.menu = song
+                }
+            ) {
+                Artwork(
+                    st.api,
+                    if (song.offline) "" else song.artwork,
+                    Modifier.fillMaxSize(),
+                    song.version,
+                )
+            }
+            Column(
+                Modifier.weight(1f)
+                    .clickable(onClick = play)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Text(
+                    song.title,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (active) tokens.accent else tokens.textPrimary,
+                )
+                Text(
+                    listOf(song.artist, note.ifEmpty { stampTime(song.duration) })
+                        .filter(String::isNotBlank)
+                        .joinToString(" · "),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = if (active) tokens.accent.copy(alpha = 0.85f) else tokens.textSecondary,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = HomeMonoFont),
+                )
+            }
+            extra()
         }
-        extra()
     }
 }
 
 @Composable
 internal fun More(st: Studio, song: Song) {
-    IconButton({ st.menu = song }) { Icon(Icons.Rounded.MoreVert, "曲目操作") }
+    val tokens = LocalHomeTokens.current
+    IconButton({ st.menu = song }) {
+        Icon(Icons.Rounded.MoreVert, "曲目操作", tint = tokens.textSecondary)
+    }
 }
 
 @Composable
 internal fun Reorder(index: Int, count: Int, move: (Int, Int) -> Unit) {
+    val tokens = LocalHomeTokens.current
     val row = with(LocalDensity.current) { 70.dp.toPx() }
     var delta by remember(index) { mutableFloatStateOf(0f) }
     var menu by remember { mutableStateOf(false) }
@@ -505,14 +806,16 @@ internal fun Reorder(index: Int, count: Int, move: (Int, Int) -> Unit) {
                 Icons.Rounded.DragHandle,
                 "调整顺序",
                 tint =
-                    if (delta != 0f) MaterialTheme.colorScheme.primary
-                    else LocalContentColor.current,
+                    if (delta != 0f) tokens.accent
+                    else tokens.textSecondary,
             )
         }
         if (delta != 0f)
             Text(
                 "第 ${(index+kotlin.math.round(delta/row).toInt()).coerceIn(0,count-1)+1} 首",
-                style = MaterialTheme.typography.labelSmall,
+                style =
+                    MaterialTheme.typography.labelSmall.copy(fontFamily = HomeMonoFont),
+                color = tokens.accent,
             )
         DropdownMenu(menu, { menu = false }) {
             DropdownMenuItem(

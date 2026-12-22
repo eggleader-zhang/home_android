@@ -10,8 +10,15 @@ data class Account(val id: Long, val label: String, val permissions: Set<String>
     fun can(rule: String): Boolean = "*" in permissions || rule in permissions
 
     fun maySee(page: Page): Boolean =
-        if (page == Page.Films) can("MEDIA_DISCOVERY_READ") || can("MEDIA_LIBRARY_READ")
-        else page.permission?.let(::can) ?: true
+        when (page) {
+            // 影视页同时兼容发现与媒体库两种只读权限。
+            Page.Films -> can("MEDIA_DISCOVERY_READ") || can("MEDIA_LIBRARY_READ")
+            // 设备巡检聚合 Docker 与受管服务器两套只读权限。
+            Page.Devices -> can("DOCKER_READ") || can("MANAGED_SERVER_READ")
+            // 定时任务允许只读查看或配置管理权限进入。
+            Page.Automation -> can("JOB_READ") || can("JOB_CONFIG")
+            else -> page.permission?.let(::can) ?: true
+        }
 }
 
 enum class Page(val label: String, val permission: String? = null) {
@@ -27,6 +34,9 @@ enum class Page(val label: String, val permission: String? = null) {
     Inbox("收件箱"),
     Settings("我的"),
     Members("家庭成员", "USER_UPDATE"),
+    // Phase 5：追加在末尾，避免改变既有页面顺序与权限测试。
+    Devices("设备巡检"),
+    Automation("定时任务"),
 }
 
 fun destination(key: String) =
@@ -42,6 +52,15 @@ fun destination(key: String) =
         "playback_protection" -> Page.Torrents
         "subscriptions" -> Page.Library
         "home" -> Page.Home
+        // Docker 与容器相关通知统一进入设备巡检。
+        "docker",
+        "docker_updates",
+        "docker_containers",
+        "container_unhealthy" -> Page.Devices
+        // 定时任务与作业相关通知统一进入定时任务页。
+        "tasks",
+        "jobs",
+        "automation" -> Page.Automation
         else -> null
     }
 

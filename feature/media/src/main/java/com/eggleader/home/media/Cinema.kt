@@ -4,12 +4,16 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -56,12 +60,16 @@ class Cinema(
     val site = app.can("SITE_READ")
     val download = app.can("DOWNLOAD_CONTROL") && site && app.supports("media")
     val subscribe = download && app.can("MEDIA_SUBSCRIPTION_CONTROL")
+
+    /** 工作台入口：具备整理读取或媒体发现读取权限时开放，接口 403/404 会降级。 */
+    val workbench = app.can("MEDIA_ORGANIZER_READ") || app.can("MEDIA_DISCOVERY_READ")
     val tabs = buildList {
         if (discovery) add("发现")
         if (library) add("媒体库")
         if (discovery) add("追踪")
         if (discovery && app.supports("calendar")) add("日历")
         if (video) add("观看记录")
+        if (workbench) add("工作台")
     }
     var tab by mutableStateOf(tabs.firstOrNull().orEmpty())
     var type by mutableStateOf("movie")
@@ -180,6 +188,7 @@ class Cinema(
 
 @Composable
 fun CinemaScreen(c: Cinema) {
+    val tokens = LocalHomeTokens.current
     val p = c.current
     val refresh by c.refresh.collectAsStateWithLifecycle()
     val sending by c.sending.collectAsStateWithLifecycle()
@@ -199,9 +208,39 @@ fun CinemaScreen(c: Cinema) {
     c.playback?.let { VideoScreen(c, it) }
     val key = p?.toString() ?: c.tab
     val state = c.lists.getOrPut(key) { LazyListState() }
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (sending) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (p == null) Chips(c.tabs.map { it to it }, c.tab) { c.tab = it }
+        if (p == null) {
+            // 顶层标题与快捷入口：Cyberpunk 展示等宽眉标，Liquid Glass 展示柔和标题。
+            HomePageHeader(
+                eyebrow = "MEDIA / DISCOVERY",
+                title = "媒体中心",
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                rightContent = {
+                    if (c.discovery) {
+                        val badgeShape = RoundedCornerShape(tokens.controlRadius)
+                        Box(
+                            Modifier.clip(badgeShape).clickable { c.enterDownloads() }
+                        ) {
+                            HomeBadge(
+                                text = "下载与入库",
+                                color = tokens.accent,
+                                dot = true,
+                                mono = true,
+                            )
+                        }
+                    }
+                },
+            )
+            // 根页视角切换：发现 / 媒体库 / 追踪 / 日历 / 观看记录 / 工作台。
+            HomeSectionTabs(
+                items = c.tabs,
+                selected = c.tab,
+                label = { it },
+                onSelect = { c.tab = it },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
         key(key) {
             LazyColumn(
                 Modifier.fillMaxSize(),
@@ -214,6 +253,7 @@ fun CinemaScreen(c: Cinema) {
                         when (c.tab) {
                             "日历" -> item { Calendar(c, refresh) }
                             "观看记录" -> item { History(c, refresh) }
+                            "工作台" -> item { Workbench(c, refresh) }
                             else -> item { Browse(c, refresh) }
                         }
                     "作品详情" -> item { MovieDetail(c, p, refresh) }
@@ -223,6 +263,95 @@ fun CinemaScreen(c: Cinema) {
                     "核对下载" -> item { DownloadPreview(c, p, refresh) }
                     "下载与入库" -> item { Downloads(c, p, refresh) }
                     "播放版本" -> item { Versions(c, p, refresh) }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 沉浸式作品头图：大幅海报作底、左侧小海报、标题/年份/评分与自定义徽标。
+ * Cyberpunk 自动带玫粉角标焦点框，Liquid Glass 自动圆角玻璃边框。
+ */
+@Composable
+internal fun MediaHeroHeader(
+    app: Family,
+    posterPath: String,
+    title: String,
+    subtitle: String = "",
+    meta: String = "",
+    footer: @Composable ColumnScope.() -> Unit = {},
+) {
+    val tokens = LocalHomeTokens.current
+    val shape = RoundedCornerShape(if (tokens.isLiquid) tokens.cardRadius else 0.dp)
+    Box(
+        Modifier.fillMaxWidth()
+            .clip(shape)
+            .background(tokens.bgCard)
+            .border(1.dp, tokens.border, shape)
+            .then(
+                if (!tokens.isLiquid) Modifier.cyberFocusFrame(tokens.accent, tokens.danger)
+                else Modifier
+            )
+    ) {
+        Box(Modifier.fillMaxWidth().height(232.dp)) {
+            Artwork(app, posterPath, Modifier.fillMaxSize())
+            Box(
+                Modifier.matchParentSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                tokens.bgApp.copy(alpha = 0.28f),
+                                tokens.bgCard.copy(alpha = 0.90f),
+                                tokens.bgCard,
+                            )
+                        )
+                    )
+            )
+            Row(
+                Modifier.align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                Artwork(
+                    app,
+                    posterPath,
+                    Modifier.width(92.dp).aspectRatio(0.68f),
+                )
+                Column(
+                    Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        title.ifBlank { "未命名作品" },
+                        color = tokens.textPrimary,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (subtitle.isNotBlank())
+                        Text(
+                            subtitle,
+                            color = tokens.textSecondary,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    if (meta.isNotBlank())
+                        Text(
+                            meta,
+                            color = tokens.textSecondary,
+                            style =
+                                MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = HomeMonoFont
+                                ),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    footer()
                 }
             }
         }
@@ -240,6 +369,8 @@ internal fun Stack(content: @Composable ColumnScope.() -> Unit) {
 
 @Composable
 private fun Browse(c: Cinema, refresh: Long) {
+    val tokens = LocalHomeTokens.current
+    val shape = RoundedCornerShape(tokens.controlRadius)
     var queryText by remember { mutableStateOf(c.text.trim()) }
     val type = c.type
     LaunchedEffect(c.text) {
@@ -250,48 +381,69 @@ private fun Browse(c: Cinema, refresh: Long) {
         }
     }
     Stack {
+        // 搜索框跟随主题令牌：背景 bgInput、边框 border/accent 与主题圆角。
         OutlinedTextField(
             c.text,
             { c.text = it.take(128) },
             Modifier.fillMaxWidth(),
             singleLine = true,
-            leadingIcon = { Icon(Icons.Rounded.Search, null) },
-            placeholder = { Text("查询片名、媒体库与订阅") },
+            shape = shape,
+            leadingIcon = {
+                Icon(Icons.Rounded.Search, null, tint = tokens.textSecondary)
+            },
+            placeholder = { Text("查询片名、媒体库与订阅", color = tokens.textTertiary) },
             trailingIcon = {
                 if (c.text.isNotBlank())
-                    IconButton({ c.text = "" }) { Icon(Icons.Rounded.Clear, "清空搜索") }
+                    IconButton({ c.text = "" }) {
+                        Icon(Icons.Rounded.Clear, "清空搜索", tint = tokens.textSecondary)
+                    }
             },
+            colors =
+                OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = tokens.textPrimary,
+                    unfocusedTextColor = tokens.textPrimary,
+                    focusedContainerColor = tokens.bgInput,
+                    unfocusedContainerColor = tokens.bgInput,
+                    cursorColor = tokens.accent,
+                    focusedBorderColor = tokens.accent,
+                    unfocusedBorderColor = tokens.border,
+                ),
         )
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Chips(listOf("movie" to "电影", "tv" to "剧集"), type) {
+        // 电影 / 剧集切换条统一使用主题分段导航。
+        HomeSectionTabs(
+            items = listOf("movie", "tv"),
+            selected = type,
+            label = { if (it == "movie") "电影" else "剧集" },
+            onSelect = {
                 c.type = it
                 c.genre = 0
                 c.searches.clear()
-            }
-            Spacer(Modifier.weight(1f))
-            if (c.discovery)
-                TextButton({ c.enterDownloads() }) {
-                    Icon(Icons.Rounded.Downloading, null)
-                    Text("下载与入库")
-                }
-        }
+            },
+        )
         if (queryText.isEmpty() && c.tab == "发现") {
-            Chips(
-                listOf(
-                    "week" to "本周热门",
-                    "day" to "今日热门",
-                    "popular" to "热门",
-                    "top_rated" to "高分",
-                    "upcoming" to "即将上映",
-                ),
-                c.category,
-            ) {
-                c.category = it
-                c.searches.clear()
-            }
+            HomeSectionTabs(
+                items = listOf("week", "day", "popular", "top_rated", "upcoming"),
+                selected = c.category,
+                label =
+                    mapOf(
+                            "week" to "本周热门",
+                            "day" to "今日热门",
+                            "popular" to "热门",
+                            "top_rated" to "高分",
+                            "upcoming" to "即将上映",
+                        )
+                        .let { names -> { key: String -> names[key] ?: key } },
+                onSelect = {
+                    c.category = it
+                    c.searches.clear()
+                },
+            )
             var filters by remember { mutableStateOf(false) }
             TextButton({ filters = !filters }) {
-                Text("年份与类型" + if (c.genre > 0 || c.year.length == 4) " · 已筛选" else "")
+                Text(
+                    "年份与类型" + if (c.genre > 0 || c.year.length == 4) " · 已筛选" else "",
+                    color = tokens.accent,
+                )
             }
             if (filters) {
                 OutlinedTextField(
@@ -300,17 +452,32 @@ private fun Browse(c: Cinema, refresh: Long) {
                         c.year = it.filter(Char::isDigit).take(4)
                         c.searches.clear()
                     },
+                    shape = shape,
                     label = { Text("上映年份") },
                     singleLine = true,
+                    colors =
+                        OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = tokens.textPrimary,
+                            unfocusedTextColor = tokens.textPrimary,
+                            focusedContainerColor = tokens.bgInput,
+                            unfocusedContainerColor = tokens.bgInput,
+                            cursorColor = tokens.accent,
+                            focusedBorderColor = tokens.accent,
+                            unfocusedBorderColor = tokens.border,
+                        ),
                 )
                 Remote(c.app, "media-discovery/genres?media_type=$type", refresh) { g ->
-                    Chips(
-                        listOf(0 to "全部类型") + g.rows().map { it.optInt("id") to it.text("name") },
-                        c.genre,
-                    ) {
-                        c.genre = it
-                        c.searches.clear()
-                    }
+                    val genres = g.rows().map { it.optInt("id") to it.text("name") }
+                    val names = genres.toMap()
+                    HomeSectionTabs(
+                        items = listOf(0) + genres.map { it.first },
+                        selected = c.genre,
+                        label = { if (it == 0) "全部类型" else names[it] ?: "类型" },
+                        onSelect = {
+                            c.genre = it
+                            c.searches.clear()
+                        },
+                    )
                 }
             }
         }
@@ -392,6 +559,7 @@ private fun Browse(c: Cinema, refresh: Long) {
             OutlinedButton(
                 { c.open(MoviePage("搜索站点", type = type, title = queryText)) },
                 Modifier.fillMaxWidth(),
+                shape = shape,
             ) {
                 Text("选择站点搜资源")
             }
@@ -408,6 +576,7 @@ internal fun rating(r: JSONObject): String {
 
 @Composable
 internal fun Pager(page: Int, more: Boolean, set: (Int) -> Unit) {
+    val tokens = LocalHomeTokens.current
     if (page > 1 || more)
         Row(
             Modifier.fillMaxWidth(),
@@ -415,13 +584,18 @@ internal fun Pager(page: Int, more: Boolean, set: (Int) -> Unit) {
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             TextButton({ set(page - 1) }, enabled = page > 1) { Text("上一页") }
-            Detail("第 $page 页")
+            Text(
+                "第 $page 页",
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = HomeMonoFont),
+                color = tokens.textSecondary,
+            )
             TextButton({ set(page + 1) }, enabled = more) { Text("下一页") }
         }
 }
 
 @Composable
 private fun MovieGrid(c: Cinema, rows: List<JSONObject>, known: List<Pair<String, JSONObject>>) {
+    val tokens = LocalHomeTokens.current
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val count = (maxWidth.value / 112).toInt().coerceIn(2, 6)
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -432,15 +606,24 @@ private fun MovieGrid(c: Cinema, rows: List<JSONObject>, known: List<Pair<String
                             known
                                 .filter { movieId(it.second, c.type) == movieId(movie, c.type) }
                                 .map { it.first }
-                        Column(
-                            Modifier.weight(1f).clickable { c.detail(movie) },
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        val shape =
+                            RoundedCornerShape(if (tokens.isLiquid) tokens.cardRadius else 0.dp)
+                        Box(
+                            Modifier.weight(1f)
+                                .clip(shape)
+                                .background(tokens.bgCard)
+                                .border(
+                                    1.dp,
+                                    if (tokens.isLiquid) tokens.borderLight else tokens.border,
+                                    shape,
+                                )
+                                .clickable { c.detail(movie) }
                         ) {
-                            Box {
+                            Box(Modifier.fillMaxWidth().aspectRatio(0.68f)) {
                                 Artwork(
                                     c.app,
                                     movie.text("poster_path"),
-                                    Modifier.fillMaxWidth().aspectRatio(.68f),
+                                    Modifier.fillMaxSize(),
                                 )
                                 val mark =
                                     if ("媒体库" in sources) "在库"
@@ -448,34 +631,65 @@ private fun MovieGrid(c: Cinema, rows: List<JSONObject>, known: List<Pair<String
                                         "已订阅"
                                     else ""
                                 if (mark.isNotBlank())
-                                    Surface(
-                                        shape = MaterialTheme.shapes.small,
-                                        color = MaterialTheme.colorScheme.primaryContainer,
-                                    ) {
-                                        Text(
-                                            mark,
-                                            Modifier.padding(5.dp),
-                                            style = MaterialTheme.typography.labelSmall,
-                                        )
-                                    }
-                            }
-                            Text(
-                                movie.text("title", "未命名"),
-                                fontWeight = FontWeight.SemiBold,
-                                style = MaterialTheme.typography.bodyMedium,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                listOf(
-                                        movie.text("date", movie.text("release_date")).take(4),
-                                        rating(movie),
+                                    HomeBadge(
+                                        text = mark,
+                                        color =
+                                            if (mark == "在库") tokens.success else tokens.accent,
+                                        modifier = Modifier.align(Alignment.TopStart).padding(6.dp),
+                                        dot = true,
+                                        mono = true,
                                     )
-                                    .filter { it.isNotBlank() }
-                                    .joinToString(" · "),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
+                                // 底部暗角渐变：承载标题、年份与评分，保证海报上的可读性。
+                                Column(
+                                    Modifier.align(Alignment.BottomCenter)
+                                        .fillMaxWidth()
+                                        .background(
+                                            Brush.verticalGradient(
+                                                listOf(
+                                                    Color.Transparent,
+                                                    tokens.bgApp.copy(alpha = 0.70f),
+                                                    tokens.bgApp.copy(alpha = 0.96f),
+                                                )
+                                            )
+                                        )
+                                        .padding(
+                                            start = 8.dp,
+                                            end = 8.dp,
+                                            top = 28.dp,
+                                            bottom = 8.dp,
+                                        ),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                                ) {
+                                    Text(
+                                        movie.text("title", "未命名"),
+                                        color = tokens.textPrimary,
+                                        fontWeight = FontWeight.Bold,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    val meta =
+                                        listOf(
+                                                movie
+                                                    .text("date", movie.text("release_date"))
+                                                    .take(4),
+                                                rating(movie),
+                                            )
+                                            .filter { it.isNotBlank() }
+                                            .joinToString(" · ")
+                                    if (meta.isNotBlank())
+                                        Text(
+                                            meta,
+                                            color = tokens.textSecondary,
+                                            style =
+                                                MaterialTheme.typography.labelSmall.copy(
+                                                    fontFamily = HomeMonoFont
+                                                ),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                }
+                            }
                         }
                     }
                     repeat(count - line.size) { Spacer(Modifier.weight(1f)) }

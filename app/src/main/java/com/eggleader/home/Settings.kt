@@ -28,6 +28,7 @@ fun LazyListScope.settings(
     val repo = ws.repo
 
     preferences(
+        repo,
         repo.account,
         repo.origin,
         repo.mobile,
@@ -42,6 +43,7 @@ fun LazyListScope.settings(
             ws.ask("撤销设备登录", device.label + " 将失去对此家庭服务的访问权限。", "撤销") { repo.revoke(device) }
         },
         { ws.dialog.value = Prompt("退出当前账号", "会清除本机凭据、摘要、通知和播放队列。", "退出", logout) },
+        { ws.feedback.value = it },
         { ConnectionSettings(ws) },
         { UpdatesPanel(ws.updater) },
     ) {

@@ -3,10 +3,15 @@ package com.eggleader.home.media
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import com.eggleader.home.designsystem.*
 import com.eggleader.home.domain.*
 import com.eggleader.home.model.*
@@ -18,22 +23,34 @@ import org.json.JSONObject
 @Composable
 internal fun SiteSearch(c: Cinema, p: MoviePage, refresh: Long) {
     if (!c.site || !c.discovery) return
+    val tokens = LocalHomeTokens.current
     var selected by remember { mutableStateOf(emptySet<Long>()) }
     var run by remember { mutableIntStateOf(0) }
     Section(p.title, "点搜索后才会将片名发往所选站点。每次最多选两个。")
     Remote(c.app, "media-discovery/sources", refresh) { data ->
         val sources = data.rows().filter { it.optBoolean("enabled") && it.optBoolean("is_active") }
         Stack {
-            for (s in sources) {
-                val id = s.getLong("id")
-                Toggle(s.text("name"), id in selected, selected.size < 2 || id in selected) {
-                    selected = if (it) selected + id else selected - id
-                    run = 0
+            HomeCard {
+                if (sources.isEmpty()) Detail("暂无可用站点")
+                else
+                    sources.forEach { s ->
+                        val id = s.getLong("id")
+                        Toggle(
+                            s.text("name"),
+                            id in selected,
+                            selected.size < 2 || id in selected,
+                        ) {
+                            selected = if (it) selected + id else selected - id
+                            run = 0
+                        }
+                    }
+                Button(
+                    { run++ },
+                    enabled = sources.any { it.optLong("id") in selected },
+                    shape = RoundedCornerShape(tokens.controlRadius),
+                ) {
+                    Text("搜索所选站点")
                 }
-            }
-            if (sources.isEmpty()) Detail("暂无可用站点")
-            Button({ run++ }, enabled = sources.any { it.optLong("id") in selected }) {
-                Text("搜索所选站点")
             }
             if (run > 0)
                 key(run) {
@@ -51,28 +68,69 @@ internal fun SiteSearch(c: Cinema, p: MoviePage, refresh: Long) {
                             rows.forEach { r ->
                                 val resource = r.optLong("resource_id")
                                 val valid = c.download && p.id > 0 && resource > 0
-                                ActionLine(
-                                    r.text("title"),
+                                val seeders = candidateSeeders(r)
+                                val size = candidateSize(r)
+                                val meta =
                                     listOf(
                                             r.text("resolution"),
-                                            bytes(r.optLong("size")),
-                                            "做种 ${r.optInt("seeders")}",
+                                            size?.let { bytes(it) }.orEmpty(),
+                                            seeders?.let { "做种 $it" }.orEmpty(),
                                         )
-                                        .filter(String::isNotBlank)
-                                        .joinToString(" · "),
-                                    if (valid) "预检" else "",
-                                    if (valid) {
-                                        {
-                                            c.open(
-                                                p.copy(
-                                                    kind = "核对下载",
-                                                    resource = resource,
-                                                    title = r.text("title"),
+                                        .filter { it.isNotBlank() }
+                                        .joinToString(" · ")
+                                HomeCard(
+                                    accentBarColor = if (valid) tokens.accent else tokens.border,
+                                    onClick =
+                                        if (valid) {
+                                            {
+                                                c.open(
+                                                    p.copy(
+                                                        kind = "核对下载",
+                                                        resource = resource,
+                                                        title = r.text("title"),
+                                                    )
                                                 )
+                                            }
+                                        } else null,
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Column(
+                                            Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Text(
+                                                r.text("title", "未命名资源"),
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = tokens.textPrimary,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
                                             )
+                                            if (meta.isNotBlank())
+                                                Text(
+                                                    meta,
+                                                    style =
+                                                        MaterialTheme.typography.labelSmall.copy(
+                                                            fontFamily = HomeMonoFont
+                                                        ),
+                                                    color = tokens.textSecondary,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
                                         }
-                                    } else null,
-                                )
+                                        HomeBadge(
+                                            text =
+                                                r.text("resolution").ifBlank {
+                                                    if (valid) "预检" else "不可用"
+                                                },
+                                            color = if (valid) tokens.accent else tokens.textTertiary,
+                                            mono = true,
+                                        )
+                                    }
+                                }
                             }
                             Pager(
                                 page,
@@ -89,6 +147,7 @@ internal fun SiteSearch(c: Cinema, p: MoviePage, refresh: Long) {
 
 @Composable
 internal fun DownloadPreview(c: Cinema, p: MoviePage, refresh: Long) {
+    val tokens = LocalHomeTokens.current
     val candidate = p.subscription > 0
     var target by remember(refresh) { mutableStateOf<JSONObject?>(null) }
     val request = remember(refresh, target) { mutableStateOf<JSONObject?>(null) }
@@ -97,12 +156,17 @@ internal fun DownloadPreview(c: Cinema, p: MoviePage, refresh: Long) {
         if (!candidate)
             Remote(c.app, "mobile/download-targets?media_type=${p.type}", refresh) { list ->
                 if (list.rows().isEmpty()) Detail("没有可用的下载目标")
-                Chips(
-                    list.rows().map { it.getLong("id") to it.text("name") },
-                    target?.optLong("id") ?: -1L,
-                ) { id ->
-                    target = list.rows().first { it.getLong("id") == id }
-                }
+                val rows = list.rows()
+                val names = rows.associate { it.getLong("id") to it.text("name") }
+                HomeSectionTabs(
+                    items = rows.map { it.getLong("id") },
+                    selected = target?.optLong("id") ?: -1L,
+                    label = { names[it] ?: "下载目标" },
+                    onSelect = { id ->
+                        target = rows.firstOrNull { it.getLong("id") == id }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         else Detail("沿用订阅目标 · 第 ${p.run} 轮")
         Button(
@@ -119,12 +183,15 @@ internal fun DownloadPreview(c: Cinema, p: MoviePage, refresh: Long) {
                 c.execute { request.value = c.app.write("mobile/media/download-preflight", intent) }
             },
             enabled = candidate || target != null,
+            shape = RoundedCornerShape(tokens.controlRadius),
+            modifier = Modifier.fillMaxWidth(),
         ) {
             Text("检查覆盖与剩余空间")
         }
         request.value?.let { r ->
             val size = r.optLong("size")
             val free = r.optLong("free", -1)
+            val eligible = r.optBoolean("eligible")
             val summary =
                 listOf(
                         r.text("target"),
@@ -132,8 +199,31 @@ internal fun DownloadPreview(c: Cinema, p: MoviePage, refresh: Long) {
                         "需要 ${bytes(size)} · 剩余 " + if (free >= 0) bytes(free) else "未知",
                     )
                     .joinToString("\n")
-            SurfaceCard {
-                Text(summary)
+            HomeCard(accentBarColor = if (eligible) tokens.success else tokens.danger) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        "下载预检",
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = tokens.textPrimary,
+                    )
+                    HomeBadge(
+                        text = if (eligible) "可提交" else "未通过",
+                        color = if (eligible) tokens.success else tokens.danger,
+                        dot = true,
+                        mono = true,
+                    )
+                }
+                Text(
+                    summary,
+                    style =
+                        MaterialTheme.typography.bodySmall.copy(fontFamily = HomeMonoFont),
+                    color = tokens.textSecondary,
+                )
                 for ((key, label) in
                     listOf("outside" to "超出所选范围", "conflicts" to "已在库、正在处理或不在需求范围")) {
                     val items = r.strings(key)
@@ -141,7 +231,7 @@ internal fun DownloadPreview(c: Cinema, p: MoviePage, refresh: Long) {
                 }
                 if (free < size) Detail("空间不足或无法核实，请换目标后重试", true)
                 val check = r.optJSONObject("confirmation")
-                if (!r.optBoolean("eligible") || check == null) Detail("未通过预检，请换一个资源或目标。", true)
+                if (!eligible || check == null) Detail("未通过预检，请换一个资源或目标。", true)
                 else
                     Button({
                         c.ask("确认下载", "${p.title}\n$summary", "提交下载") {
@@ -191,8 +281,10 @@ internal fun liveLabel(row: JSONObject, now: Long): String {
         if (speed > 0 && eta > 0) " · 剩余 ${timeText(eta*1000)}" else ""
 }
 
+/** 下载任务列表：统一卡片、状态徽标、主题进度条与等宽数字。 */
 @Composable
 internal fun Downloads(c: Cinema, p: MoviePage, refresh: Long) {
+    val tokens = LocalHomeTokens.current
     var page by remember { mutableIntStateOf(1) }
     val single = p.id > 0
     val url =
@@ -206,8 +298,22 @@ internal fun Downloads(c: Cinema, p: MoviePage, refresh: Long) {
     }
     Remote(c.app, url, refresh, if (single) 3000L else 10000L) { list ->
         Stack {
-            if (list.rows().isEmpty()) Detail("这里还没有可查看的下载")
-            for (r in list.rows()) {
+            val rows = list.rows()
+            if (rows.isEmpty()) {
+                HomeCard(accentBarColor = tokens.border) {
+                    Text(
+                        "这里还没有可查看的下载",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = tokens.textSecondary,
+                    )
+                    Text(
+                        "提交下载后会在这里显示实时进度、整理阶段与入库操作。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.textTertiary,
+                    )
+                }
+            }
+            for (r in rows) {
                 val id = r.getLong("id")
                 val progress = r.optInt("progress").coerceIn(0, 100)
                 val state = r.text("status")
@@ -219,45 +325,106 @@ internal fun Downloads(c: Cinema, p: MoviePage, refresh: Long) {
                     )
                         "等待整理"
                     else stateName(state)
-                SurfaceCard(
-                    click =
+                val tone =
+                    when {
+                        state.contains("failed") || state in setOf("missing", "stalled") -> tokens.danger
+                        label == "等待整理" || stage.isNotBlank() && stage != state -> tokens.warning
+                        progress >= 100 -> tokens.success
+                        else -> tokens.accent
+                    }
+                HomeCard(
+                    accentBarColor = tone,
+                    onClick =
                         if (!single) {
                             { c.enterDownloads(id) }
-                        } else null
+                        } else null,
                 ) {
-                    Section(r.text("title"), r.strings("coverage").joinToString("、"))
-                    LinearProgressIndicator(
-                        progress = { progress / 100f },
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(
+                            Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Text(
+                                r.text("title", "未命名下载"),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = tokens.textPrimary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val coverage = r.strings("coverage").joinToString("、")
+                            if (coverage.isNotBlank())
+                                Text(
+                                    coverage,
+                                    style =
+                                        MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = HomeMonoFont
+                                        ),
+                                    color = tokens.textSecondary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                        }
+                        HomeBadge(text = label, color = tone, dot = true, mono = true)
+                    }
+                    HomeProgressBar(
+                        progress = progress / 100f,
+                        color = tone,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Text(
                         "$progress%   $label" +
                             if (stage.isNotEmpty() && stage != state) " · ${stateName(stage)}"
-                            else ""
+                            else "",
+                        style =
+                            MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = HomeMonoFont,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                        color = tone,
                     )
                     Detail(liveLabel(r, now))
                     if (single) {
                         val flow = r.optLong("workflow_id")
                         if (flow > 0 && c.app.can("MEDIA_DISCOVERY_READ"))
-                            OutlinedButton({ c.workflow(flow) }) { Text("查看整理与入库流程") }
+                            OutlinedButton(
+                                { c.workflow(flow) },
+                                shape = RoundedCornerShape(tokens.controlRadius),
+                            ) {
+                                Text("查看整理与入库流程")
+                            }
                         if (state.contains("failed"))
-                            Detail(if (flow > 0) "请检查流程失败原因，避免重复下载。" else "请检查来源和磁盘空间后重试。", true)
+                            Detail(
+                                if (flow > 0) "请检查流程失败原因，避免重复下载。"
+                                else "请检查来源和磁盘空间后重试。",
+                                true,
+                            )
                         val action = r.text("action")
                         val verb = mapOf("pause" to "暂停", "resume" to "恢复", "retry" to "重试")[action]
                         if (verb != null && c.download && !(action == "retry" && flow > 0))
-                            Button({
-                                c.ask("${verb}下载", r.text("title") + "\n将重新核对任务归属和状态。", verb) {
-                                    if (
-                                        c.submit(
-                                            "owned_download",
-                                            id,
-                                            "mobile/downloads/$id/actions",
-                                            json("action" to action),
-                                        ) != null
-                                    )
-                                        c.reload()
-                                }
-                            }) {
+                            Button(
+                                {
+                                    c.ask(
+                                        "${verb}下载",
+                                        r.text("title") + "\n将重新核对任务归属和状态。",
+                                        verb,
+                                    ) {
+                                        if (
+                                            c.submit(
+                                                "owned_download",
+                                                id,
+                                                "mobile/downloads/$id/actions",
+                                                json("action" to action),
+                                            ) != null
+                                        )
+                                            c.reload()
+                                    }
+                                },
+                                shape = RoundedCornerShape(tokens.controlRadius),
+                            ) {
                                 Text(verb)
                             }
                         if (r.optLong("tmdb_id") > 0)

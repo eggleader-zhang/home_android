@@ -28,6 +28,7 @@ internal fun parseClock(s: String): Pair<Int, Int>? {
 
 @Composable
 private fun Options(i: Insights, source: JSONObject) {
+    val tokens = LocalHomeTokens.current
     val available = i.family.supports("reports")
     var daily by remember { mutableStateOf(source.optBoolean("daily")) }
     var forecast by remember { mutableStateOf(source.optBoolean("forecast")) }
@@ -52,7 +53,7 @@ private fun Options(i: Insights, source: JSONObject) {
             from in 0..23 &&
             to in 0..23 &&
             runCatching { ZoneId.of(zone) }.isSuccess
-    SurfaceCard {
+    HomeCard(accentBarColor = tokens.accent) {
         Section("日报与提醒", "每日汇总昨天的额度、本人入库和缺集，以及生成时仍在等待的任务。")
         if (!available) Detail("家庭服务暂时停止生成日报和预警。历史记录仍可查阅。")
         Toggle("订阅家庭日报", daily, !busy && (available || daily)) { daily = it }
@@ -141,13 +142,14 @@ private fun Options(i: Insights, source: JSONObject) {
             enabled = valid && !busy,
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text(if (busy) "保存中" else "保存设置")
+            Text(if (busy) "保存中" else "保存设置", color = tokens.textOnAccent)
         }
     }
 }
 
 @Composable
 internal fun Reports(i: Insights) {
+    val tokens = LocalHomeTokens.current
     var open by remember { mutableStateOf(false) }
     Remote(i.family, "mobile/report-settings", i.tick) { settings ->
         ActionLine(
@@ -165,18 +167,31 @@ internal fun Reports(i: Insights) {
     Results(i, "mobile/reports") { data ->
         if (data.rows().isEmpty()) Detail("还没有日报。可以在上方开启订阅。")
         data.rows().forEach { report ->
-            SurfaceCard {
+            HomeCard(accentBarColor = tokens.purple) {
                 Section(
                     report.text("day"),
                     "生成于 " + i.time(report.optLong("at")) + " · 统计时区 " + report.text("zone"),
                 )
-                Text("等待输入 ${report.optInt("waiting")} 项")
+                Text(
+                    "等待输入 ${report.optInt("waiting")} 项",
+                    style =
+                        MaterialTheme.typography.labelMedium.copy(
+                            fontFamily = HomeMonoFont
+                        ),
+                    color = tokens.textPrimary,
+                )
                 val media = report.optJSONObject("media")
                 if (media != null) {
                     Text(
                         "已入库 ${media.optInt("imports")} 项" +
                             (if (media.isNull("missing")) ""
                             else " · 缺 ${media.optInt("missing")} 集")
+                        ,
+                        style =
+                            MaterialTheme.typography.labelMedium.copy(
+                                fontFamily = HomeMonoFont
+                            ),
+                        color = tokens.textPrimary,
                     )
                     if (media.optBoolean("partial")) Detail("部分剧集或入库记录待核实")
                 }
@@ -184,7 +199,14 @@ internal fun Reports(i: Insights) {
                 else {
                     Detail("各组已观测消耗最多的窗口")
                     report.rows("usage").forEach { w ->
-                        Text(w.text("provider") + " · " + w.text("window") + " · " + w.amount())
+                        Text(
+                            w.text("provider") + " · " + w.text("window") + " · " + w.amount(),
+                            style =
+                                MaterialTheme.typography.labelMedium.copy(
+                                    fontFamily = HomeMonoFont
+                                ),
+                            color = tokens.textPrimary,
+                        )
                         Detail(w.cover())
                     }
                 }

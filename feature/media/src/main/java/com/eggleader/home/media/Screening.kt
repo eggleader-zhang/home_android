@@ -5,10 +5,16 @@ import android.net.ConnectivityManager
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import com.eggleader.home.designsystem.*
 import com.eggleader.home.domain.*
 import com.eggleader.home.model.*
@@ -65,6 +71,7 @@ internal suspend fun begin(c: Cinema, row: JSONObject): JSONObject {
 @Composable
 internal fun Versions(c: Cinema, p: MoviePage, refresh: Long) {
     if (!c.video) return
+    val tokens = LocalHomeTokens.current
     val net = LocalContext.current.getSystemService(ConnectivityManager::class.java)
     val formats = remember { codecs() }
     val url =
@@ -79,8 +86,31 @@ internal fun Versions(c: Cinema, p: MoviePage, refresh: Long) {
             if (list.optBoolean("partial")) Detail("部分媒体服务暂时不可用，请稍后刷新。")
             if (p.version.isNotBlank() && rows.none { it.text("version") == p.version })
                 Detail("原版本已不可用，请重新选择。", true)
-            if (rows.isEmpty()) ActionLine("暂时没有可播放的版本", "入库后可能还在等待索引", "重新检查") { c.reload() }
-            for (row in rows) SurfaceCard {
+            if (rows.isEmpty())
+                HomeCard(
+                    accentBarColor = tokens.border,
+                    onClick = { c.reload() },
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(
+                            Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                "暂时没有可播放的版本",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = tokens.textPrimary,
+                            )
+                            Detail("入库后可能还在等待索引")
+                        }
+                        HomeBadge(text = "重新检查", color = tokens.accent, mono = true)
+                    }
+                }
+            for (row in rows) {
                 val video = row.text("video").lowercase()
                 val audio = row.text("audio").lowercase()
                 val tracks = row.rows("tracks")
@@ -93,8 +123,9 @@ internal fun Versions(c: Cinema, p: MoviePage, refresh: Long) {
                             })
                 val height = row.optInt("height")
                 val rate = row.optLong("bitrate")
+                val duration = row.optLong("duration")
                 val estimate =
-                    row.optLong("size").takeIf { it > 0 } ?: rate * row.optLong("duration") / 8000
+                    row.optLong("size").takeIf { it > 0 } ?: rate * duration / 8000
                 val size = if (estimate > 0) bytes(estimate) else "未知"
                 val info =
                     listOf(
@@ -106,41 +137,132 @@ internal fun Versions(c: Cinema, p: MoviePage, refresh: Long) {
                         )
                         .filter(String::isNotBlank)
                         .joinToString(" · ")
-                Section(row.text("server") + " · " + row.text("provider"), info)
-                Detail("总量 $size · ${timeText(row.optLong("duration"))}")
-                for (kind in listOf("audio", "subtitle")) {
-                    val names =
-                        tracks
-                            .filter { it.text("kind") == kind }
-                            .map { it.text("language") + " " + it.text("codec") }
-                            .distinct()
-                    if (names.isNotEmpty())
-                        Detail(
-                            (if (kind == "audio") "音轨" else "字幕") + " · " + names.joinToString("、")
-                        )
-                }
-                if (!compatible) Detail("设备未报告支持此音视频编码，请选择其他版本。", true)
-                else {
-                    val resume = !row.optBoolean("completed") && row.optLong("position") > 0
-                    fun play(again: Boolean) {
-                        val metered = net?.isActiveNetworkMetered != false
-                        val open: suspend () -> Unit = {
-                            val s = begin(c, row)
-                            if (metered) c.meteredAllowed = true
-                            if (c.current == p) {
-                                c.pauseMusic()
-                                c.playback = Screening(c, p, row, s, again)
-                            }
+                val selectedVersion = p.version.isNotBlank() && row.text("version") == p.version
+                val resume = !row.optBoolean("completed") && row.optLong("position") > 0
+                val position = row.optLong("position")
+                val progress =
+                    if (duration > 0 && position > 0)
+                        (position.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+                    else 0f
+                HomeCard(
+                    accentBarColor =
+                        when {
+                            selectedVersion -> tokens.accent
+                            compatible -> tokens.success
+                            else -> tokens.warning
+                        },
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(
+                            Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                row.text("server", "媒体服务") + " · " + row.text("provider"),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = tokens.textPrimary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (info.isNotBlank())
+                                Text(
+                                    info,
+                                    style =
+                                        MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = HomeMonoFont
+                                        ),
+                                    color = tokens.textSecondary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                         }
-                        if (metered && !c.meteredAllowed)
-                            c.ask("使用计费网络播放", "整部视频预估流量 $size，本次使用期间允许移动数据。", "继续播放", open)
-                        else c.execute(open)
+                        Column(
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            HomeBadge(
+                                text = if (compatible) "兼容" else "不兼容",
+                                color = if (compatible) tokens.success else tokens.danger,
+                                dot = true,
+                                mono = true,
+                            )
+                            if (selectedVersion)
+                                HomeBadge(text = "原版本", color = tokens.accent, mono = true)
+                        }
                     }
-                    Row {
-                        Button({ play(false) }) {
-                            Text(if (resume) "续播 · ${timeText(row.optLong("position"))}" else "播放")
+                    Text(
+                        "总量 $size · ${timeText(duration)}",
+                        style =
+                            MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = HomeMonoFont
+                            ),
+                        color = tokens.textSecondary,
+                    )
+                    if (resume)
+                        HomeProgressBar(
+                            progress = progress,
+                            color = tokens.accent,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    for (kind in listOf("audio", "subtitle")) {
+                        val names =
+                            tracks
+                                .filter { it.text("kind") == kind }
+                                .map { it.text("language") + " " + it.text("codec") }
+                                .distinct()
+                        if (names.isNotEmpty())
+                            Detail(
+                                (if (kind == "audio") "音轨" else "字幕") +
+                                    " · " +
+                                    names.joinToString("、")
+                            )
+                    }
+                    if (!compatible) Detail("设备未报告支持此音视频编码，请选择其他版本。", true)
+                    else {
+                        fun play(again: Boolean) {
+                            val metered = net?.isActiveNetworkMetered != false
+                            val open: suspend () -> Unit = {
+                                val s = begin(c, row)
+                                if (metered) c.meteredAllowed = true
+                                if (c.current == p) {
+                                    c.pauseMusic()
+                                    c.playback = Screening(c, p, row, s, again)
+                                }
+                            }
+                            if (metered && !c.meteredAllowed)
+                                c.ask(
+                                    "使用计费网络播放",
+                                    "整部视频预估流量 $size，本次使用期间允许移动数据。",
+                                    "继续播放",
+                                    open,
+                                )
+                            else c.execute(open)
                         }
-                        if (resume) TextButton({ play(true) }) { Text("从头观看") }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Button(
+                                { play(false) },
+                                shape = RoundedCornerShape(tokens.controlRadius),
+                                colors =
+                                    ButtonDefaults.buttonColors(
+                                        containerColor = tokens.accent,
+                                        contentColor = tokens.textOnAccent,
+                                    ),
+                            ) {
+                                Text(
+                                    if (resume) "续播 · ${timeText(position)}" else "播放",
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                            if (resume)
+                                TextButton({ play(true) }) { Text("从头观看") }
+                        }
                     }
                 }
             }

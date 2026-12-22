@@ -13,10 +13,12 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import com.eggleader.home.data.*
 import com.eggleader.home.designsystem.*
@@ -71,53 +73,112 @@ fun LazyListScope.records(ws: Workspace, route: Screen, feed: Feed, enabled: Boo
                         }
                     }
                 }
-        Page.Torrents -> {
-            if (route.id == null) item { Title("选择下载器") }
-            items(feed.entries) { server ->
-                Line(
-                    server.name,
-                    icon = Icons.Rounded.Storage,
-                    tap = { ws.navigate(route.copy(id = server.id.toLong())) },
+        // 下载器任务与限速保护已由 DownloadsHub 接管；此处不再重复渲染旧版下载器列表。
+        Page.Members -> {
+            item(key = "members-header") {
+                val tokens = LocalHomeTokens.current
+                HomePageHeader(
+                    eyebrow = "FAMILY / MEMBERS",
+                    title = "家庭成员",
+                    rightContent = {
+                        if (feed.people.isNotEmpty())
+                            HomeBadge(
+                                text = "${feed.people.size} 位成员",
+                                color = tokens.accent,
+                                mono = true,
+                            )
+                    },
                 )
             }
-            items(feed.torrents) { row ->
-                Panel {
-                    Text(row.name, fontWeight = FontWeight.SemiBold)
-                    LinearProgressIndicator(
-                        { row.progress.coerceIn(0f, 1f) },
-                        Modifier.fillMaxWidth(),
-                    )
-                    Caption(
-                        "${friendlyState(row.status)} · ${(row.progress*1000).toInt()/10f}% · ${row.speed}"
-                    )
-                    if (row.protected) Tag("受保护任务")
-                    else if (repo.account.can("DOWNLOAD_CONTROL")) {
-                        val label = if (row.paused) "继续下载" else "暂停任务"
-                        OutlinedButton(
-                            {
-                                ws.ask(label, row.name + "\n这会改变下载器上的任务状态。", label) {
-                                    repo.control(row)
-                                }
-                            },
-                            enabled = enabled,
-                        ) {
-                            Text(label)
-                        }
-                    }
-                }
+            item(key = "members-note") {
+                Caption(
+                    "成员可以查看自己的订阅、入库记录和媒体摘要。管理员可以管理家庭服务；调整角色会使其旧登录失效。"
+                )
             }
-        }
-        Page.Members -> {
-            item { Title("账号权限", "成员可以查看自己的订阅、入库记录和媒体摘要。管理员可以管理家庭服务。") }
-            items(feed.people) { person ->
+            if (feed.people.isEmpty() && !feed.busy) {
+                item(key = "members-empty") { Blank("暂无家庭成员") }
+            }
+            items(feed.people, key = { "member-${it.id}" }) { person ->
+                val tokens = LocalHomeTokens.current
                 val self = person.id == repo.account.id
                 val label = if (person.role == "管理员") "设为家庭成员" else "设为管理员"
-                Panel {
-                    Text(person.label + if (self) "（我）" else "", fontWeight = FontWeight.Bold)
-                    Tag(if (person.superuser) "紧急恢复账号" else person.role)
-                    if (!person.superuser && !self)
+                val roleColor =
+                    when {
+                        person.superuser -> tokens.danger
+                        person.role == "管理员" -> tokens.accent
+                        else -> tokens.success
+                    }
+                val avatarShape = RoundedCornerShape(tokens.controlRadius)
+                HomeCard(accentBarColor = roleColor) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            Modifier.size(42.dp)
+                                .clip(avatarShape)
+                                .background(tokens.bgActive)
+                                .border(1.dp, tokens.border, avatarShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                person.label.trim().take(1).ifBlank { "家" },
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = roleColor,
+                            )
+                        }
+                        Column(
+                            Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    person.label.ifBlank { "家庭成员" },
+                                    modifier = Modifier.weight(1f, fill = false),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = tokens.textPrimary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (self) {
+                                    HomeBadge(
+                                        text = "我",
+                                        color = tokens.accent,
+                                        mono = true,
+                                    )
+                                }
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                HomeBadge(
+                                    text =
+                                        if (person.superuser) "紧急恢复账号" else person.role,
+                                    color = roleColor,
+                                    dot = true,
+                                    mono = true,
+                                )
+                                Text(
+                                    "UID #${person.id}",
+                                    style =
+                                        MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = HomeMonoFont
+                                        ),
+                                    color = tokens.textTertiary,
+                                )
+                            }
+                        }
+                    }
+                    if (!person.superuser && !self) {
                         OutlinedButton(
-                            {
+                            onClick = {
                                 ws.ask(
                                     label,
                                     "即将把「${person.label}」的现有用户组替换为${label.removePrefix("设为")}。这会使其所有旧登录失效。",
@@ -127,15 +188,25 @@ fun LazyListScope.records(ws: Workspace, route: Screen, feed: Feed, enabled: Boo
                                 }
                             },
                             enabled = enabled,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(tokens.controlRadius),
+                            border =
+                                BorderStroke(1.dp, tokens.accent.copy(alpha = 0.55f)),
+                            colors =
+                                ButtonDefaults.outlinedButtonColors(
+                                    contentColor = tokens.accent
+                                ),
                         ) {
-                            Text(label)
+                            Text(label, style = MaterialTheme.typography.labelMedium)
                         }
+                    }
                 }
             }
         }
         Page.Inbox -> inbox(feed.messages, ws::open)
+        // 下载记录主入口由 DownloadsHub 提供，保留该标题作为旧调用方的降级衔接。
         Page.Downloads -> item { Title("我的下载记录", "显示此账号发起的影视下载及处理进度。") }
-        Page.Sites -> item { Title("站点快照") }
+        // 我的站点已由 SitesHub 接管（数据总览/站点管理/执行记录）。
         else -> Unit
     }
     items(feed.rows) { row ->

@@ -1,7 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 双主题桌面小组件：根容器背景与文字颜色由 HomeWidget.views 按当前外观动态设置 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@+id/widget" android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical"
-    android:padding="16dp" android:gravity="center_vertical" android:background="@drawable/widget_background">
-    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/widget_title" android:textColor="#62EFD1" android:textSize="13sp" android:textStyle="bold"/>
-    <TextView android:id="@+id/summary" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/widget_locked" android:textColor="#F4F7FE" android:textSize="18sp" android:textStyle="bold" android:layout_marginTop="4dp"/>
-    <TextView android:id="@+id/time" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="#C1CBE1" android:textSize="12sp"/>
+    android:id="@+id/widget"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:padding="16dp"
+    android:gravity="center_vertical"
+    android:background="@drawable/widget_bg_cyber">
+
+    <!-- 标题：默认使用 Cyberpunk 青色强调，运行时按主题切换 -->
+    <TextView
+        android:id="@+id/title"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="@string/widget_title"
+        android:textColor="#42E8E0"
+        android:textSize="13sp"
+        android:textStyle="bold" />
+
+    <!-- 待办摘要 -->
+    <TextView
+        android:id="@+id/summary"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="@string/widget_locked"
+        android:textColor="#E5F3F5"
+        android:textSize="18sp"
+        android:textStyle="bold"
+        android:layout_marginTop="4dp" />
+
+    <!-- 更新时间 -->
+    <TextView
+        android:id="@+id/time"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:textColor="#ADBBC9"
+        android:textSize="12sp" />
 </LinearLayout>

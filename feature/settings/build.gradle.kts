@@ -23,4 +23,5 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.0")
     testImplementation("junit:junit:4.13.2")
     implementation(project(":core:designsystem"))
+    implementation(project(":domain"))
 }

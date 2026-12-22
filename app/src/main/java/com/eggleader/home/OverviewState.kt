@@ -17,6 +17,98 @@ data class Dashboard(
     val downloads: List<Row> = emptyList(),
 )
 
+/** 首页核心指标卡：value 为大号等宽数字，note 给出单位与未配置/加载说明。 */
+data class KpiSummary(val value: String = "--", val note: String = "尚未配置")
+
+/** 首页顶部 4 项核心 KPI 的聚合结果。 */
+data class OverviewKpis(
+    val media: KpiSummary = KpiSummary(note = "未配置媒体库或正在读取"),
+    val download: KpiSummary = KpiSummary(note = "未配置下载器或正在读取"),
+    val devices: KpiSummary = KpiSummary(note = "未配置 AI 中枢或正在读取"),
+    val dockerTasks: KpiSummary = KpiSummary(note = "未配置容器与定时任务或正在读取"),
+)
+
+private val NUMBER = Regex("[0-9]+")
+
+/** 从各分区摘要中提取 4 项核心 KPI；缺失或暂不可用时统一回退为 `--` 与说明。 */
+internal fun Map<String, List<Metric>>.toOverviewKpis(): OverviewKpis {
+    val mediaMetric = this["media"]?.firstOrNull()
+    val downloadMetric = this["downloads"]?.firstOrNull()
+    val hubMetric = this["ai-hub"]?.firstOrNull()
+    val dockerMetric = this["docker"]?.firstOrNull()
+    val tasksMetric = this["tasks"]?.firstOrNull()
+
+    val media =
+        if (mediaMetric == null) KpiSummary(note = "未配置媒体库或正在读取")
+        else {
+            val movies = Regex("([0-9]+)\\s*部电影").find(mediaMetric.value)?.groupValues?.get(1)
+            val series = Regex("([0-9]+)\\s*部剧集").find(mediaMetric.note)?.groupValues?.get(1)
+            when {
+                movies != null && series != null ->
+                    KpiSummary(
+                        value = (movies.toInt() + series.toInt()).toString(),
+                        note = "部资源 · $movies 部电影 / $series 部剧集",
+                    )
+                movies != null -> KpiSummary(value = movies, note = "部电影 · " + mediaMetric.note)
+                else -> KpiSummary(note = mediaMetric.value.ifBlank { "媒体库暂不可用" })
+            }
+        }
+
+    val download =
+        if (downloadMetric == null) KpiSummary(note = "未配置下载器或正在读取")
+        else if (
+            downloadMetric.value == "暂不可用" ||
+                downloadMetric.value == "未连接" ||
+                downloadMetric.value == "—" ||
+                downloadMetric.value.isBlank()
+        )
+            KpiSummary(note = downloadMetric.note.ifBlank { downloadMetric.value.ifBlank { "下载器暂不可用" } })
+        else KpiSummary(value = downloadMetric.value, note = downloadMetric.note.ifBlank { "当前下载速率" })
+
+    val devices =
+        if (hubMetric == null) KpiSummary(note = "未配置 AI 中枢或正在读取")
+        else {
+            val online = Regex("([0-9]+)\\s*台在线").find(hubMetric.value)?.groupValues?.get(1)
+            val waiting = Regex("([0-9]+)\\s*台等待输入").find(hubMetric.note)?.groupValues?.get(1)
+            if (online != null)
+                KpiSummary(
+                    value = online,
+                    note =
+                        "台开发机在线" +
+                            if (waiting != null) " · $waiting 台等待输入" else "",
+                )
+            else KpiSummary(note = hubMetric.value.ifBlank { "开发机状态暂不可用" })
+        }
+
+    val dockerTasks =
+        if (dockerMetric == null && tasksMetric == null)
+            KpiSummary(note = "未配置容器与定时任务或正在读取")
+        else {
+            val running =
+                dockerMetric?.let {
+                    Regex("([0-9]+)\\s*运行中").find(it.value)?.groupValues?.get(1)
+                }
+            val tasks =
+                tasksMetric?.let {
+                    NUMBER.find(it.value)?.value
+                }
+            val parts = buildList {
+                if (dockerMetric == null) add("容器未配置")
+                else if (running == null) add(dockerMetric.value.ifBlank { "容器暂不可用" })
+                else add("容器运行中")
+                add(if (tasks != null) "今日任务 $tasks" else "今日任务暂不可用")
+            }
+            KpiSummary(value = running ?: "--", note = parts.joinToString(" · "))
+        }
+
+    return OverviewKpis(
+        media = media,
+        download = download,
+        devices = devices,
+        dockerTasks = dockerTasks,
+    )
+}
+
 private fun changes(app: HomeApp) = callbackFlow {
     val manager = app.getSystemService(ConnectivityManager::class.java)
     val listener =
@@ -132,8 +224,8 @@ class OverviewState(private val ws: Workspace, private val scope: CoroutineScope
         }
         launch {
             layout.join()
+            // 各分区摘要同时服务卡片与顶部核心 KPI，因此不受布局隐藏影响。
             repo.sections
-                .filter { key -> repo.cards.layout.value.cards.any { it.id == key && !it.hidden } }
                 .forEach { section ->
                     launch {
                         val values =

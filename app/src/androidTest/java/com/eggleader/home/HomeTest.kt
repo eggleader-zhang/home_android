@@ -362,8 +362,17 @@ class HomeTest {
                             ok(
                                 """{"items":[{"site":{"id":1,"name":"示例站点","is_active":true},"latest_snapshot":{"ratio":1.6,"seeding_count":8}}],"total":1}"""
                             )
+                        "sites/analytics" ->
+                            ok(
+                                """{"summary":{"total_upload_bytes":1073741824,"total_download_bytes":536870912,"total_seeding_size_bytes":2147483648,"total_seeding_count":8,"total_bonus":1234.5,"period_upload_delta_bytes":1048576,"period_download_delta_bytes":-524288,"period_bonus_delta":12.5},"daily_totals":[{"day":"2026-12-01","upload_delta_bytes":1048576,"download_delta_bytes":524288,"bonus_delta":5}],"sites":[{"site_id":1,"name":"示例站点","upload_bytes":1073741824,"download_bytes":536870912,"ratio":1.6,"bonus":1234.5,"seeding_count":8,"seeding_size_bytes":2147483648,"health":"ok","series":[{"day":"2026-12-01","upload_bytes":1048576,"bonus":5}]}]}"""
+                            )
+                        "qbittorrent",
                         "qbittorrent/" ->
                             ok("""{"items":[{"id":12,"name":"下载节点","is_active":true}]}""")
+                        "qbittorrent/12/transfer" ->
+                            ok(
+                                """{"upload_speed":2048,"download_speed":4096,"active_torrents":1,"uploaded_bytes":1048576,"downloaded_bytes":2097152,"connection_status":"connected"}"""
+                            )
                         "qbittorrent/12/torrents" ->
                             ok(
                                 """[{"hash":"${"d".repeat(40)}","name":"下载样本","purpose":"media","progress":0.6,"state":"${if(paused)"pausedDL" else "downloading"}"},{"hash":"${"e".repeat(40)}","name":"保护样本","purpose":"brush","progress":0.2,"state":"downloading"}]"""
@@ -443,6 +452,10 @@ class HomeTest {
                             ok(
                                 """{"items":[{"id":"5","server_id":1,"title":"测试音轨","artist":"合成音频","duration":25}],"has_more":false}"""
                             )
+                        "music/servers/1/items/5/children" ->
+                            ok(
+                                """{"items":[$testSong],"has_more":false}"""
+                            )
                         "music/session" -> {
                             issuedMusic = true
                             ok("""{"ready":true}""")
@@ -469,6 +482,27 @@ class HomeTest {
     private fun tap(value: String) {
         waitFor(value)
         ui.onAllNodesWithText(value).onFirst().performClick()
+    }
+
+    /** 点击方案 A 底栏入口，按图标无障碍描述定位，避免与页面正文同名标题冲突。 */
+    private fun tapTab(value: String) {
+        ui.waitUntil(12000) {
+            ui.onAllNodesWithContentDescription(value).fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.onAllNodesWithContentDescription(value).onFirst().performClick()
+    }
+
+    /** 在「更多」页将目标入口滚入可视区后点击，兼容不同屏幕高度与分辨率。 */
+    private fun tapInMore(label: String) {
+        tapTab("更多")
+        waitFor("更多功能与个人中心")
+        ui.waitUntil(12000) {
+            ui.onAllNodes(hasScrollAction()).fetchSemanticsNodes().isNotEmpty()
+        }
+        // 「更多」页的 LazyColumn 是首个滚动容器，优先用它定位目标行。
+        ui.onAllNodes(hasScrollAction()).onFirst().performScrollToNode(hasText(label))
+        waitFor(label)
+        ui.onAllNodesWithText(label).onFirst().performClick()
     }
 
     private fun signIn() {
@@ -502,7 +536,7 @@ class HomeTest {
     fun hubTrendsSamplesAndTimeline() {
         insights = true
         signIn()
-        tap("AI 中枢")
+        tapTab("AI 中枢")
         waitFor("剩余 40.0%")
         scrollTap("用量趋势")
         waitFor("已观测消耗")
@@ -510,7 +544,7 @@ class HomeTest {
         scrollTap("11:00")
         waitFor("已用 120 次")
         scrollTap("近 7 天")
-        scrollTap("开发机")
+        scrollTap("红绿灯")
         scrollTap("书房开发机")
         waitFor("忙碌 5 分钟")
         waitFor("状态未知 2 分钟")
@@ -520,7 +554,7 @@ class HomeTest {
     fun readOnlyQuestionsAndReportChoices() {
         insights = true
         signIn()
-        tap("AI 中枢")
+        tapTab("AI 中枢")
         scrollTap("问一问")
         ui.onAllNodes(hasSetTextAction()).onFirst().performTextReplacement("删除全部任务")
         scrollTap("查询")
@@ -529,7 +563,7 @@ class HomeTest {
         scrollTap("哪台开发机在等我")
         waitFor("已等候 12 分钟")
         assertEquals(1, questions.get())
-        scrollTap("日报")
+        scrollTap("个人日报")
         waitFor("家庭日报未订阅")
         scrollTap("日报与提醒设置")
         ui.onAllNodes(isToggleable()).onFirst().performScrollTo().performClick()
@@ -543,7 +577,7 @@ class HomeTest {
     fun episodeConfirmationUsesOnlyChosenEpisodes() {
         films = true
         signIn()
-        tap("影视")
+        tapTab("媒体")
         tap("剧集")
         scrollTap("深海观测")
         scrollTap("设置订阅")
@@ -563,9 +597,9 @@ class HomeTest {
     fun playOriginalAndReportEnd() {
         films = true
         signIn()
-        tap("影视")
+        tapTab("媒体")
         scrollTap("测试短片")
-        scrollTap("播放版本")
+        scrollTap("Media3 原画直放")
         scrollTap("播放")
         ui.waitUntil(12000) {
             videoReads.get() > 0 || ui.onAllNodesWithText("继续播放").fetchSemanticsNodes().isNotEmpty()
@@ -636,7 +670,7 @@ class HomeTest {
         tap("需要检查的入库任务")
         tap("测试任务")
         waitFor("请核对目录")
-        tap("AI 中枢")
+        tapTab("AI 中枢")
         waitFor("书房开发机")
         waitFor("示例额度")
         assertEquals(2, streams.get())
@@ -644,7 +678,7 @@ class HomeTest {
         ui.waitUntil(4000) { app.client.dispatcher.runningCallsCount() == 0 }
         ui.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
         ui.waitUntil(8000) { streams.get() == 4 }
-        tap("追踪")
+        tapInMore("追踪")
         tap("测试订阅")
         tap("暂停追踪")
         ui.onAllNodesWithText("暂停追踪").onLast().performClick()
@@ -654,7 +688,7 @@ class HomeTest {
         waitFor("恢复追踪")
         assertEquals(1, writes.get())
         failDashboard = true
-        tap("总览")
+        tapTab("看板")
         waitFor("上次有 2 项待办")
         waitFor("家庭服务暂时不可用")
         ui.onNodeWithContentDescription("收件箱").performClick()
@@ -668,7 +702,7 @@ class HomeTest {
         signIn()
         ui.onNodeWithText("AI 中枢").assertDoesNotExist()
         ui.onNodeWithText("音乐").assertDoesNotExist()
-        tap("追踪")
+        tapInMore("追踪")
         tap("测试订阅")
         waitFor("当前账号只能查看")
         ui.onNodeWithText("暂停追踪").assertDoesNotExist()
@@ -719,16 +753,22 @@ class HomeTest {
     @Test
     fun siteSnapshotsAndDownloaderControlsAreScoped() {
         signIn()
-        tap("站点")
-        waitFor("分享率 1.6")
-        tap("总览")
-        tap("下载器")
+        tapInMore("站点")
+        waitFor("数据总览")
+        waitFor("全站总上传")
+        tap("站点管理")
+        waitFor("示例站点")
+        waitFor("分享率")
+        waitFor("1.60")
+        tapInMore("下载器")
         tap("下载节点")
         waitFor("受保护任务")
-        ui.onAllNodesWithText("暂停任务").assertCountEquals(1)
-        tap("暂停任务")
-        ui.onAllNodesWithText("暂停任务").onLast().performClick()
-        waitFor("继续下载")
+        waitFor("暂停")
+        ui.onAllNodesWithText("暂停").assertCountEquals(1)
+        tap("暂停")
+        waitFor("暂停任务")
+        tap("确认")
+        waitFor("恢复")
         assertTrue(paused)
     }
 
@@ -776,7 +816,7 @@ class HomeTest {
     fun musicConflictShowsRemoteVersionAndDoesNotRetry() {
         sound = true
         signIn()
-        tap("音乐")
+        tapTab("音乐")
         tap("歌单")
         scrollTap("周末歌单")
         scrollTap("改名")
@@ -794,7 +834,7 @@ class HomeTest {
         sound = true
         signIn()
         val home = app
-        tap("音乐")
+        tapTab("音乐")
         waitFor("继续收听")
         ui.waitUntil(10000) {
             ui.onAllNodesWithContentDescription("播放测试音轨").fetchSemanticsNodes().isNotEmpty()
@@ -901,7 +941,7 @@ class HomeTest {
     fun audioUsesCookieAndKeepsPlayingInBackground() {
         signIn()
         val home = app
-        tap("音乐")
+        tapTab("音乐")
         tap("家庭乐库")
         tap("我的专辑")
         tap("测试音轨")

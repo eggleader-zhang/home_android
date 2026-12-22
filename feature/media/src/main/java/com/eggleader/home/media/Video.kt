@@ -9,12 +9,14 @@ import android.view.ViewGroup
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
@@ -70,6 +72,7 @@ private fun clip(s: Screening): MediaItem {
 internal fun VideoScreen(c: Cinema, s: Screening) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
+    val tokens = LocalHomeTokens.current
     val session = s.ticket
     Dialog(
         { if (!s.locked) c.back() },
@@ -234,7 +237,10 @@ internal fun VideoScreen(c: Cinema, s: Screening) {
                     modifier = Modifier.fillMaxSize(),
                 )
                 if (buffering && !s.ended)
-                    CircularProgressIndicator(Modifier.align(Alignment.Center))
+                    CircularProgressIndicator(
+                        Modifier.align(Alignment.Center),
+                        color = tokens.accent,
+                    )
                 if (controls || s.locked || s.finished || s.ended)
                     Row(
                         Modifier.fillMaxWidth().statusBarsPadding().padding(8.dp),
@@ -242,19 +248,39 @@ internal fun VideoScreen(c: Cinema, s: Screening) {
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         if (!s.locked || s.ended) {
-                            FilledTonalIconButton({ c.back() }) {
+                            FilledTonalIconButton(
+                                { c.back() },
+                                colors =
+                                    IconButtonDefaults.filledTonalIconButtonColors(
+                                        containerColor = tokens.bgDialog.copy(alpha = 0.88f),
+                                        contentColor = tokens.textPrimary,
+                                    ),
+                            ) {
                                 Icon(Icons.Rounded.Close, "关闭播放")
                             }
                             Text(
                                 s.page.title + " " + episodeOf(s.row),
-                                Modifier.weight(1f),
-                                color = Color.White,
+                                Modifier.weight(1f)
+                                    .clip(RoundedCornerShape(tokens.controlRadius))
+                                    .background(tokens.bgDialog.copy(alpha = 0.82f))
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                color = tokens.textPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             var speedMenu by remember { mutableStateOf(false) }
                             Box {
-                                FilledTonalButton({ speedMenu = true }) { Text("${s.speed}×") }
+                                FilledTonalButton(
+                                    { speedMenu = true },
+                                    shape = RoundedCornerShape(tokens.controlRadius),
+                                    colors =
+                                        ButtonDefaults.filledTonalButtonColors(
+                                            containerColor = tokens.bgDialog.copy(alpha = 0.88f),
+                                            contentColor = tokens.textPrimary,
+                                        ),
+                                ) {
+                                    Text("${s.speed}×")
+                                }
                                 DropdownMenu(speedMenu, { speedMenu = false }) {
                                     listOf(.5f, .75f, 1f, 1.25f, 1.5f, 2f).forEach { rate ->
                                         DropdownMenuItem(
@@ -269,18 +295,30 @@ internal fun VideoScreen(c: Cinema, s: Screening) {
                                 }
                             }
                         } else Spacer(Modifier.weight(1f))
-                        FilledTonalIconButton({
-                            s.locked = !s.locked
-                            if (!s.locked) widget.showController()
-                        }) {
+                        FilledTonalIconButton(
+                            {
+                                s.locked = !s.locked
+                                if (!s.locked) widget.showController()
+                            },
+                            colors =
+                                IconButtonDefaults.filledTonalIconButtonColors(
+                                    containerColor = tokens.bgDialog.copy(alpha = 0.88f),
+                                    contentColor = tokens.textPrimary,
+                                ),
+                        ) {
                             if (s.locked) Icon(Icons.Rounded.LockOpen, "解除锁定")
                             else Icon(Icons.Rounded.Lock, "锁定控制")
                         }
                     }
                 if (s.warning.isNotEmpty() || s.finished)
-                    Surface(Modifier.align(Alignment.Center), shape = MaterialTheme.shapes.large) {
+                    Surface(
+                        Modifier.align(Alignment.Center),
+                        shape = RoundedCornerShape(tokens.cardRadius),
+                        color = tokens.bgDialog,
+                        contentColor = tokens.textPrimary,
+                    ) {
                         Column(Modifier.padding(16.dp)) {
-                            if (s.warning.isNotEmpty()) Text(s.warning)
+                            if (s.warning.isNotEmpty()) Text(s.warning, color = tokens.textPrimary)
                             if (s.ended) TextButton({ c.back() }) { Text("重选版本") }
                             if (s.finished && s.page.type == "tv")
                                 Button({

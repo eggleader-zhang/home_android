@@ -16,6 +16,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -51,9 +52,12 @@ class MainActivity : ComponentActivity() {
                 }
             }
             LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { model.foreground() }
-            HomeTheme(dark, design == "liquid") {
+            // 同步小组件主题镜像，确保外观切换后桌面组件立即刷新。
+            LaunchedEffect(design) { HomeWidget.mirrorTheme(applicationContext, design) }
+            HomeTheme(dark = dark, liquid = design == "liquid") {
                 val workspace = ws
-                Surface(Modifier.fillMaxSize(), color = palette.background) {
+                // 背景由设计系统统一绘制，登录、锁屏与主壳共享同一双主题背景。
+                HomeBackdrop(Modifier.fillMaxSize()) {
                     when (val state = gate) {
                         is Gate.SignedOut ->
                             SignIn(
@@ -69,7 +73,11 @@ class MainActivity : ComponentActivity() {
                         is Gate.Locked ->
                             CenterPage {
                                 Brand()
-                                Text("需要验证身份", style = MaterialTheme.typography.headlineSmall)
+                                Text(
+                                    "需要验证身份",
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    color = LocalHomeTokens.current.textPrimary,
+                                )
                                 Caption(state.reason)
                                 OfflineGate(model.app)
                                 Button(model::retry) { Text("重新连接") }
@@ -81,7 +89,7 @@ class MainActivity : ComponentActivity() {
                         Gate.Checking ->
                             CenterPage {
                                 Brand()
-                                CircularProgressIndicator()
+                                CircularProgressIndicator(color = LocalHomeTokens.current.accent)
                             }
                     }
                 }
@@ -95,78 +103,19 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private val night =
-    darkColorScheme(
-        background = Color(0xFF0A111C),
-        surface = Color(0xFF101C29),
-        surfaceVariant = Color(0xFF172636),
-        surfaceContainer = Color(0xFF12202F),
-        surfaceContainerHigh = Color(0xFF1A2A3A),
-        primary = Color(0xFF6CECD1),
-        onPrimary = Color(0xFF00382E),
-        primaryContainer = Color(0xFF12463F),
-        onPrimaryContainer = Color(0xFF9FFBE4),
-        secondary = Color(0xFFC0B4FF),
-        secondaryContainer = Color(0xFF283458),
-        onSecondaryContainer = Color(0xFFE1E4FF),
-        tertiary = Color(0xFFFFCD88),
-        onSurface = Color(0xFFF2F6FF),
-        onSurfaceVariant = Color(0xFFA5B6CA),
-        onBackground = Color(0xFFF2F6FF),
-        outline = Color(0xFF526379),
-        outlineVariant = Color(0xFF243648),
-    )
-private val day =
-    lightColorScheme(
-        background = Color(0xFFF3F7FA),
-        surface = Color.White,
-        surfaceContainer = Color(0xFFEBF1F6),
-        surfaceVariant = Color(0xFFE9F1F6),
-        primary = Color(0xFF006B5A),
-        onPrimary = Color.White,
-        secondary = Color(0xFF5946AE),
-        tertiary = Color(0xFF8D5400),
-        onSurface = Color(0xFF112034),
-        primaryContainer = Color(0xFFB7F4E4),
-        onPrimaryContainer = Color(0xFF00382E),
-        secondaryContainer = Color(0xFFE5E1FF),
-        onSecondaryContainer = Color(0xFF392978),
-        outlineVariant = Color(0xFFDCE5EB),
-        onSurfaceVariant = Color(0xFF47596C),
-    )
-
-@Composable
-fun HomeTheme(dark: Boolean, liquid: Boolean, content: @Composable () -> Unit) {
-    val colors = if (dark) night else day
-    val active =
-        if (!liquid) colors
-        else
-            colors.copy(
-                primary = if (dark) Color(0xFFA9CAFF) else Color(0xFF2759AF),
-                onPrimary = if (dark) Color(0xFF0C2753) else Color.White,
-                primaryContainer = if (dark) Color(0xFF23365A) else Color(0xFFD7E5FF),
-                onPrimaryContainer = if (dark) Color(0xFFCDE1FF) else Color(0xFF112E64),
-            )
-    MaterialTheme(
-        colorScheme = active,
-        shapes =
-            Shapes(
-                large = RoundedCornerShape(if (liquid) 30.dp else 19.dp),
-                medium = RoundedCornerShape(if (liquid) 24.dp else 14.dp),
-                small = RoundedCornerShape(if (liquid) 20.dp else 10.dp),
-            ),
-        content = content,
-    )
-}
-
 @Composable
 fun Brand() {
+    val tokens = LocalHomeTokens.current
+    val shape = RoundedCornerShape(tokens.cardRadius)
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Box(
-            Modifier.size(50.dp).background(Color(0xFF132D38), RoundedCornerShape(16.dp)),
+            Modifier.size(50.dp)
+                .clip(shape)
+                .background(tokens.bgActive)
+                .border(1.dp, tokens.border, shape),
             contentAlignment = Alignment.Center,
         ) {
             Image(painterResource(R.drawable.mark), null, Modifier.size(36.dp))
@@ -176,12 +125,13 @@ fun Brand() {
                 "EGG & Ping",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
+                color = tokens.textPrimary,
             )
             Text(
                 "H O M E",
                 style = MaterialTheme.typography.labelMedium,
                 letterSpacing = 2.sp,
-                color = palette.primary,
+                color = tokens.accent,
             )
         }
     }

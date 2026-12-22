@@ -8,14 +8,19 @@ import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -256,25 +261,42 @@ fun UpdatePrompt(updates: Updates) {
     val release = state.info ?: return
     if (!state.prompt) return
     val context = LocalContext.current
+    val tokens = LocalHomeTokens.current
     val metered = context.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered
+    val shape = RoundedCornerShape(tokens.controlRadius)
     fun later() = updates.state.update { it.copy(prompt = false) }
     AlertDialog(
         onDismissRequest = ::later,
-        title = { Text("发现新版本 ${release.version}") },
+        containerColor = tokens.bgDialog,
+        shape = RoundedCornerShape(tokens.cardRadius),
+        title = { Text("发现新版本 ${release.version}", color = tokens.textPrimary) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text(release.notes)
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(release.notes, color = tokens.textPrimary)
                 Caption("稳定版 · ${release.size / 1048576 + 1} MB")
-                if (!state.ready && metered) Text("当前为计费网络，继续将使用移动数据。")
-                if (state.ready) Text("已验证来源与签名。按系统提示授权后，返回此处继续安装。")
+                if (!state.ready && metered)
+                    Text("当前为计费网络，继续将使用移动数据。", color = tokens.warning)
+                if (state.ready)
+                    Text(
+                        "已验证来源与签名。按系统提示授权后，返回此处继续安装。",
+                        color = tokens.textSecondary,
+                    )
             }
         },
         confirmButton = {
-            Button({ if (state.ready) updates.install(context) else updates.download() }) {
+            Button(
+                {
+                    if (state.ready) updates.install(context) else updates.download()
+                },
+                shape = shape,
+            ) {
                 Text(if (state.ready) "交给系统安装" else if (metered) "使用流量下载" else "下载更新")
             }
         },
-        dismissButton = { TextButton(::later) { Text("稍后提醒") } },
+        dismissButton = { TextButton(::later, shape = shape) { Text("稍后提醒") } },
     )
 }
 
@@ -282,60 +304,149 @@ fun UpdatePrompt(updates: Updates) {
 fun UpdatesPanel(updates: Updates) {
     val state by updates.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val tokens = LocalHomeTokens.current
     var report by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
-    Panel {
-        Text("版本与更新", fontWeight = FontWeight.Bold)
-        Caption(
-            "${BuildConfig.VERSION_NAME} · " +
-                (if (BuildConfig.DEBUG) "调试版" else "稳定版") +
-                (if (state.last > 0) " · 上次检查 ${stamp(state.last)}" else "")
+    val controlShape = RoundedCornerShape(tokens.controlRadius)
+    HomeCard(accentBarColor = tokens.accent) {
+        Text(
+            "APP / UPDATES",
+            style = MaterialTheme.typography.labelMedium.copy(fontFamily = HomeMonoFont),
+            color = if (tokens.isLiquid) tokens.textTertiary else tokens.accent,
         )
-        if (state.message.isNotBlank()) Caption(state.message)
-        state.progress?.let { LinearProgressIndicator({ it / 100f }, Modifier.fillMaxWidth()) }
-        Row {
-            TextButton(
-                { updates.check(true) },
-                enabled = !state.checking && state.progress == null,
-            ) {
-                Text("检查更新")
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    "版本与更新",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = tokens.textPrimary,
+                )
+                Text(
+                    buildString {
+                        append(BuildConfig.VERSION_NAME)
+                        append(" · ")
+                        append(if (BuildConfig.DEBUG) "调试版" else "稳定版")
+                        if (state.last > 0) append(" · 上次检查 ${stamp(state.last)}")
+                    },
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = HomeMonoFont),
+                    color = tokens.textTertiary,
+                )
             }
-            if (state.info != null && state.progress == null)
-                TextButton({ updates.state.update { it.copy(prompt = true) } }) { Text("查看版本") }
-            else
-                TextButton({
-                    runCatching {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(RELEASES)))
+            HomeBadge(
+                text = if (BuildConfig.DEBUG) "调试版" else "稳定版",
+                color = if (BuildConfig.DEBUG) tokens.warning else tokens.success,
+                dot = true,
+                mono = true,
+            )
+        }
+        Caption("应用内双端验签自更新；诊断日志仅记录脱敏错误位置，不包含参数、URL 或用户标识。")
+        if (state.message.isNotBlank()) {
+            Text(
+                state.message,
+                style = MaterialTheme.typography.bodySmall,
+                color = tokens.textSecondary,
+            )
+        }
+        state.progress?.let { value ->
+            LinearProgressIndicator(
+                progress = { value / 100f },
+                modifier = Modifier.fillMaxWidth(),
+                color = tokens.accent,
+                trackColor = tokens.bgTrack,
+            )
+        }
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OutlinedButton(
+                onClick = { updates.check(true) },
+                enabled = !state.checking && state.progress == null,
+                shape = controlShape,
+                border = BorderStroke(1.dp, tokens.accent.copy(alpha = 0.55f)),
+                colors =
+                    ButtonDefaults.outlinedButtonColors(
+                        contentColor = tokens.accent,
+                        disabledContentColor = tokens.textTertiary,
+                    ),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                Text("检查更新", style = MaterialTheme.typography.labelMedium)
+            }
+            if (state.info != null && state.progress == null) {
+                TextButton(
+                    onClick = { updates.state.update { it.copy(prompt = true) } },
+                    shape = controlShape,
+                    colors = ButtonDefaults.textButtonColors(contentColor = tokens.textPrimary),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                ) {
+                    Text("查看版本", style = MaterialTheme.typography.labelMedium)
+                }
+            } else {
+                TextButton(
+                    onClick = {
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(RELEASES)))
+                        }
+                    },
+                    shape = controlShape,
+                    colors = ButtonDefaults.textButtonColors(contentColor = tokens.textPrimary),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                ) {
+                    Text("发布页", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+            TextButton(
+                onClick = {
+                    scope.launch {
+                        report = withContext(Dispatchers.IO) { Diagnostics.preview(context) }
                     }
-                }) {
-                    Text("发布页")
-                }
-            TextButton({
-                scope.launch {
-                    report = withContext(Dispatchers.IO) { Diagnostics.preview(context) }
-                }
-            }) {
-                Text("诊断")
+                },
+                shape = controlShape,
+                colors = ButtonDefaults.textButtonColors(contentColor = tokens.textSecondary),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+            ) {
+                Text("诊断", style = MaterialTheme.typography.labelMedium)
             }
         }
     }
     report?.let { text ->
         AlertDialog(
             onDismissRequest = { report = null },
-            title = { Text("本机诊断 · 最近 7 天") },
+            containerColor = tokens.bgDialog,
+            shape = RoundedCornerShape(tokens.cardRadius),
+            title = { Text("本机诊断 · 最近 7 天", color = tokens.textPrimary) },
             text = {
-                Text(text.ifBlank { "暂无错误记录" }, Modifier.verticalScroll(rememberScrollState()))
+                Text(
+                    text.ifBlank { "暂无错误记录" },
+                    Modifier.verticalScroll(rememberScrollState()),
+                    color = tokens.textPrimary,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = HomeMonoFont),
+                )
             },
-            confirmButton = { TextButton({ report = null }) { Text("关闭") } },
+            confirmButton = {
+                Button(onClick = { report = null }, shape = controlShape) {
+                    Text("关闭")
+                }
+            },
             dismissButton = {
                 if (text.isNotEmpty())
-                    TextButton({
-                        val intent =
-                            Intent(Intent.ACTION_SEND)
-                                .setType("text/plain")
-                                .putExtra(Intent.EXTRA_TEXT, text)
-                        context.startActivity(Intent.createChooser(intent, "导出脱敏记录"))
-                    }) {
+                    TextButton(
+                        onClick = {
+                            val intent =
+                                Intent(Intent.ACTION_SEND)
+                                    .setType("text/plain")
+                                    .putExtra(Intent.EXTRA_TEXT, text)
+                            context.startActivity(Intent.createChooser(intent, "导出脱敏记录"))
+                        },
+                        shape = controlShape,
+                    ) {
                         Text("导出")
                     }
             },

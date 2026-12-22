@@ -37,6 +37,10 @@ class HomeModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+        // 监听外观风格变化，镜像到小组件偏好并在启用小组件时刷新。
+        viewModelScope.launch {
+            auth.preferences.design.collect { design -> HomeWidget.mirrorTheme(app, design) }
+        }
         retry()
     }
 
