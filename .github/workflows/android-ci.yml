@@ -1,0 +1,182 @@
+name: Android CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Android 测试、Lint 与 APK 构建
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      ANDROID_HOME: /tmp/android-sdk
+      ANDROID_SDK_ROOT: /tmp/android-sdk
+      CI: "true"
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: 安装 Temurin JDK 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: gradle
+
+      - name: 恢复 Android SDK 缓存
+        id: android-sdk-cache
+        uses: actions/cache@v4
+        with:
+          path: /tmp/android-sdk
+          key: android-sdk-37.0-r02-build-tools-36.0.0-r36-linux
+
+      - name: 安装 Android SDK 归档包
+        if: steps.android-sdk-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          install_archive() {
+            local url="$1"
+            local sha1="$2"
+            local destination="$3"
+            local work_dir
+            local source_properties
+
+            work_dir="$(mktemp -d)"
+            curl --fail --location --retry 3 --connect-timeout 15 \
+              --output "$work_dir/package.zip" "$url"
+            echo "$sha1  $work_dir/package.zip" | sha1sum --check --status
+            unzip -q "$work_dir/package.zip" -d "$work_dir/unpacked"
+            source_properties="$(find "$work_dir/unpacked" -type f \
+              -name source.properties -print -quit)"
+            test -n "$source_properties"
+            mkdir -p "$destination"
+            cp -R "$(dirname "$source_properties")/." "$destination/"
+          }
+
+          install_archive \
+            "https://dl.google.com/android/repository/platform-37.0_r02.zip" \
+            "ed8ebf7f8822a4de5686d427f237d2fa30ff7410" \
+            "$ANDROID_HOME/platforms/android-37.0"
+          install_archive \
+            "https://dl.google.com/android/repository/build-tools_r36_linux.zip" \
+            "b0b6376977657e8ad9b969bacf4093601da2c6fb" \
+            "$ANDROID_HOME/build-tools/36.0.0"
+
+      - name: 接受 Android SDK 许可证
+        shell: bash
+        run: |
+          mkdir -p "$ANDROID_HOME/licenses"
+          printf '%s\n' "24333f8a63b6825ea9c5514f83c2829b004d1fee" \
+            >"$ANDROID_HOME/licenses/android-sdk-license"
+
+      - name: 单元测试、Lint 与 Debug/Release 构建
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew --no-daemon testDebugUnitTest lintDebug :app:assembleDebug :app:assembleRelease
+
+      - name: 读取当前版本号
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(python3 -c 'import json; print(json.load(open("ci/versions.json"))[-1]["version"])')"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "当前版本：$version"
+
+      - name: 打包正式签名 APK 或回退 Debug APK
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          unsigned="app/build/outputs/apk/release/app-release-unsigned.apk"
+          if [[ -n "$ANDROID_KEYSTORE_BASE64" && -n "$ANDROID_KEYSTORE_PASSWORD" && -n "$ANDROID_KEY_ALIAS" && -n "$ANDROID_KEY_PASSWORD" ]]; then
+            echo "检测到正式签名 Secrets，使用 zipalign 与 apksigner 正式签名"
+            keystore="$RUNNER_TEMP/release.keystore"
+            aligned="$RUNNER_TEMP/app-release-aligned.apk"
+            out="release-assets/home-android-${VERSION}.apk"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+            "$tools/zipalign" -f -p 4 "$unsigned" "$aligned"
+            "$tools/apksigner" sign \
+              --ks "$keystore" \
+              --ks-key-alias "$ANDROID_KEY_ALIAS" \
+              --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
+              --key-pass env:ANDROID_KEY_PASSWORD \
+              --v4-signing-enabled false \
+              --out "$out" "$aligned"
+            "$tools/apksigner" verify --verbose --print-certs "$out"
+            rm -f "$keystore" "$aligned"
+          else
+            echo "未配置正式签名密钥，回退输出可安装的 Debug APK"
+            debug="app/build/outputs/apk/debug/app-debug.apk"
+            out="release-assets/home-android-${VERSION}-debug.apk"
+            cp "$debug" "$out"
+            "$tools/apksigner" verify --verbose --print-certs "$out"
+          fi
+          # 生成不含路径前缀的 SHA256SUMS，便于 App 端按 APK 文件名直接匹配校验。
+          (cd release-assets && sha256sum *.apk > SHA256SUMS)
+          cat release-assets/SHA256SUMS
+
+      - name: 上传 APK 与校验文件
+        uses: actions/upload-artifact@v4
+        with:
+          name: home-android-release
+          path: release-assets/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: 上传测试与 Lint 报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-reports
+          path: |
+            **/build/reports/tests/**/*
+            **/build/test-results/**/*
+            **/build/reports/lint-results-debug.*
+          if-no-files-found: warn
+          retention-days: 14
+
+  release:
+    name: 发布 GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+
+    steps:
+      - name: 下载构建产物
+        uses: actions/download-artifact@v4
+        with:
+          name: home-android-release
+          path: release-assets
+
+      - name: 创建或更新 GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release-assets/*.apk
+            release-assets/SHA256SUMS

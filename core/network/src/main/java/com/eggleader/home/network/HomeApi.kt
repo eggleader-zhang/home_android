@@ -119,10 +119,43 @@ class HomeApi(val transport: Transport, private val authorize: suspend () -> Str
         method: String = "PUT",
     ) = transport.mutate(path, authorize(), method, body)
 
-    suspend fun latestRelease() = parseRelease(get("mobile/releases/latest?channel=stable"))
+    /** 校验媒体库极简接口路径，只允许固定前缀且拒绝路径穿越与片段。 */
+    private fun simplePath(path: String): String {
+        val base = path.substringBefore('?')
+        require(
+            '#' !in path &&
+                ".." !in base &&
+                '\\' !in base &&
+                (
+                    base == "media-library/sync" ||
+                        base == "media-library/simple" ||
+                        base.matches(Regex("media-library/simple/[A-Za-z0-9_./-]+"))
+                )
+        )
+        return path
+    }
 
-    suspend fun downloadRelease(info: AndroidRelease, file: java.io.File, progress: (Int) -> Unit) =
-        transport.downloadRelease(authorize(), info, file, progress)
+    /** 媒体库极简接口读取：绕过旧白名单限制，同时把顶层数组统一包装为 items。 */
+    suspend fun mediaLibraryRead(path: String): JSONObject {
+        val safe = simplePath(path)
+        val value = transport.read(safe, authorize())
+        return when (value) {
+            is JSONObject -> value
+            is JSONArray -> JSONObject().put("items", value)
+            else -> throw Fault(0, "无法解析返回的数据")
+        }
+    }
+
+    /** 媒体库极简接口写入：仅允许 POST/PUT 到媒体库同步、重试入库与补刮削入口。 */
+    suspend fun mediaLibraryWrite(
+        path: String,
+        body: JSONObject,
+        method: String = "POST",
+    ): JSONObject {
+        require(method in setOf("POST", "PUT"))
+        val safe = simplePath(path)
+        return transport.mutate(safe, authorize(), method, body) as? JSONObject ?: JSONObject()
+    }
 
     suspend fun account(): Account {
         val obj = get("users/me")

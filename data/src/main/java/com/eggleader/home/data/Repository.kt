@@ -3,6 +3,8 @@ package com.eggleader.home.data
 import com.eggleader.home.domain.Family
 import com.eggleader.home.model.*
 import com.eggleader.home.network.HomeApi
+import com.eggleader.home.network.downloadApk
+import com.eggleader.home.network.fetchLatestRelease
 import java.security.MessageDigest
 import kotlin.random.Random
 import kotlinx.coroutines.*
@@ -64,8 +66,18 @@ internal constructor(
     override val video
         get() = api.features.video
 
+    /** 判断是否为媒体库极简接口路由，交由 HomeApi 专用方法访问。 */
+    private fun simpleMediaRoute(route: String): Boolean =
+        route == "media-library/sync" ||
+            route.startsWith("media-library/simple?") ||
+            route == "media-library/simple" ||
+            route.startsWith("media-library/simple/")
+
     override suspend fun read(route: String): JSONObject {
         checkSession()
+        if (simpleMediaRoute(route)) {
+            return api.mediaLibraryRead(route).also { checkSession() }
+        }
         val raw = reads.run("read/$route") { api.features.read(route).toString() }
         checkSession()
         return JSONObject(raw)
@@ -73,6 +85,9 @@ internal constructor(
 
     override suspend fun write(route: String, body: JSONObject, verb: String): JSONObject {
         checkSession()
+        if (simpleMediaRoute(route)) {
+            return api.mediaLibraryWrite(route, body, verb).also { checkSession() }
+        }
         return api.features.write(route, body, verb).also { checkSession() }
     }
 
@@ -112,7 +127,8 @@ internal constructor(
             "tasks".takeIf { account.can("JOB_READ") },
         )
 
-    suspend fun latestRelease() = api.latestRelease().also { checkSession() }
+    /** 在线检查更新改为直接访问 GitHub Releases 独立客户端，不携带后端凭据。 */
+    suspend fun latestRelease() = fetchLatestRelease().also { checkSession() }
 
     suspend fun downloadRelease(
         info: com.eggleader.home.network.AndroidRelease,
@@ -120,8 +136,7 @@ internal constructor(
         progress: (Int) -> Unit,
     ) {
         checkSession()
-        api.downloadRelease(info, file, progress)
-        checkSession()
+        downloadApk(info = info, target = file, progress = progress).also { checkSession() }
     }
 
     suspend fun summary() =

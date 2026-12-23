@@ -63,15 +63,12 @@ class Cinema(
     val download = app.can("DOWNLOAD_CONTROL") && site && app.supports("media")
     val subscribe = download && app.can("MEDIA_SUBSCRIPTION_CONTROL")
 
-    /** 工作台入口：具备整理读取或媒体发现读取权限时开放，接口 403/404 会降级。 */
-    val workbench = app.can("MEDIA_ORGANIZER_READ") || app.can("MEDIA_DISCOVERY_READ")
     val tabs = buildList {
         if (discovery) add("发现")
         if (library) add("媒体库")
         if (discovery) add("追踪")
         if (discovery && app.supports("calendar")) add("日历")
         if (video) add("观看记录")
-        if (workbench) add("工作台")
     }
     var tab by mutableStateOf(tabs.firstOrNull().orEmpty())
     var type by mutableStateOf("movie")
@@ -99,6 +96,11 @@ class Cinema(
 
     fun open(p: MoviePage) {
         if (current != p) stack.add(p)
+    }
+
+    /** 用新页面替换栈顶页面，供媒体库详情不可用时平滑降级到作品详情。 */
+    fun replace(p: MoviePage) {
+        if (stack.isNotEmpty()) stack[stack.lastIndex] = p else stack.add(p)
     }
 
     fun home() {
@@ -234,7 +236,7 @@ fun CinemaScreen(c: Cinema) {
                     }
                 },
             )
-            // 根页视角切换：发现 / 媒体库 / 追踪 / 日历 / 观看记录 / 工作台。
+            // 根页视角切换：发现 / 媒体库 / 追踪 / 日历 / 观看记录。
             HomeSectionTabs(
                 items = c.tabs,
                 selected = c.tab,
@@ -255,10 +257,11 @@ fun CinemaScreen(c: Cinema) {
                         when (c.tab) {
                             "日历" -> item { Calendar(c, refresh) }
                             "观看记录" -> item { History(c, refresh) }
-                            "工作台" -> item { Workbench(c, refresh) }
+                            "媒体库" -> item { MediaLibrarySimple(c, refresh) }
                             else -> item { Browse(c, refresh) }
                         }
                     "作品详情" -> item { MovieDetail(c, p, refresh) }
+                    "媒体库详情" -> item { MediaLibraryDetail(c, p, refresh) }
                     "订阅详情" -> item { Subscription(c, p, refresh) }
                     "订阅设置" -> item { SubscriptionForm(c, p, refresh) }
                     "搜索站点" -> item { SiteSearch(c, p, refresh) }

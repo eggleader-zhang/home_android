@@ -22,25 +22,21 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
-import androidx.core.content.pm.PackageInfoCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.eggleader.home.data.Repository
 import com.eggleader.home.designsystem.*
-import com.eggleader.home.model.Fault
 import com.eggleader.home.model.stamp
 import com.eggleader.home.network.*
 import java.io.File
-import java.security.MessageDigest
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
 private const val DAY = 86_400_000L
-private const val RELEASES = "https://gitea.eggleader.site/eggleader/home_android/releases"
 
 object Diagnostics {
     @Synchronized
     fun record(context: Context, area: String, error: Throwable) {
-        // Store neither exception messages, arguments, URLs nor user-supplied identifiers.
+        // 仅记录脱敏后的错误帧位置，不保存异常消息、参数、URL 或用户标识。
         runCatching {
             val now = System.currentTimeMillis()
             val log = File(context.noBackupFilesDir, "app-errors.txt")
@@ -83,6 +79,7 @@ object Diagnostics {
     }
 }
 
+/** 在线更新状态：包含最近检查时间、版本信息、下载进度与安装准备状态。 */
 data class UpdateState(
     val last: Long,
     val info: AndroidRelease? = null,
@@ -99,105 +96,135 @@ class Updates(
     private val scope: CoroutineScope,
 ) {
     private val prefs = app.getSharedPreferences("updates", Context.MODE_PRIVATE)
-    private val checked = "checked-" + repo.origin.hashCode()
+    private val checked = "checked-github"
     val state = MutableStateFlow(UpdateState(prefs.getLong(checked, 0)))
     private val folder = File(app.cacheDir, "verified-updates")
 
-    private fun target(r: AndroidRelease) = File(folder, r.sha256 + ".apk")
+    /** 只保留安全的 APK 文件名，避免远端资产名称携带路径分隔符。 */
+    private fun safeApkName(name: String): String {
+        val base = name.substringAfterLast('/').substringAfterLast('\\')
+        val cleaned =
+            base.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                .trimStart('.')
+                .take(120)
+                .ifBlank { "home-android-update.apk" }
+        return if (cleaned.endsWith(".apk", ignoreCase = true)) cleaned else "$cleaned.apk"
+    }
+
+    private fun target(r: AndroidRelease) = File(folder, safeApkName(r.asset.name))
 
     private val current
         get() = app.sessions.current === repo
 
+    /** 从异常消息中保留中文提示，其余英文底层错误统一转换为清晰文案。 */
+    private fun readable(error: Throwable, fallback: String): String {
+        val message = error.message?.trim().orEmpty()
+        return if (message.any { it.code > 127 }) message else fallback
+    }
+
+    /**
+     * 检查更新：每次手动点击都会真实请求 GitHub Releases API，
+     * 自动/后台检查仍保留 24 小时节流；Debug 构建同样允许检查、下载与安装。
+     */
     fun check(manual: Boolean) {
         val old = state.value
         if (old.checking || old.progress != null || !current) return
-        if (!manual && (BuildConfig.DEBUG || System.currentTimeMillis() - old.last in 0 until DAY))
-            return
-        state.value = old.copy(checking = true, message = "正在核对版本")
+        if (!manual && System.currentTimeMillis() - old.last in 0 until DAY) return
+        state.value = old.copy(checking = true, message = "正在从 GitHub Releases 检查更新")
         scope.launch {
             try {
                 val latest = repo.latestRelease()
                 if (!current) return@launch
                 val now = System.currentTimeMillis()
                 prefs.edit().putLong(checked, now).apply()
-                val message =
-                    when {
-                        latest.minimum > Build.VERSION.SDK_INT ->
-                            "需要 Android API ${latest.minimum} 或更高版本"
-                        latest.code <= BuildConfig.VERSION_CODE -> "已是最新版本"
-                        BuildConfig.DEBUG -> "调试包不参与正式版覆盖，请从发布页安装"
-                        else -> ""
-                    }
-                val next = latest.takeIf { message.isEmpty() }
-                state.value = UpdateState(now, next, message, prompt = next != null)
+                val newer = compareVersions(latest.version, BuildConfig.VERSION_NAME) > 0
+                val next = latest.takeIf { newer }
+                state.value =
+                    UpdateState(
+                        last = now,
+                        info = next,
+                        message = if (newer) "" else "已是最新版本（${BuildConfig.VERSION_NAME}）",
+                        prompt = next != null,
+                    )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Diagnostics.record(app, "update-check", e)
                 val why =
-                    when {
-                        e is Fault && e.status == 404 -> "服务器暂未提供正式版本"
-                        e is IllegalArgumentException ||
-                            e is java.security.GeneralSecurityException -> "更新清单验证失败"
-                        else -> "暂时无法检查更新，请检查服务连接"
-                    }
+                    readable(e, "暂时无法连接 GitHub Releases 检查更新，请检查网络后重试")
                 state.value = UpdateState(old.last, message = why)
             }
         }
     }
 
+    /** 读取 APK 包信息，兼容 Android 13+ PackageInfoFlags 与旧版整型标志。 */
     @Suppress("DEPRECATION")
-    private fun verify(file: File, r: AndroidRelease) {
-        require(
-            validApk(file, r) &&
-                r.code > BuildConfig.VERSION_CODE &&
-                r.expires > System.currentTimeMillis() / 1000
-        )
-        val pm = app.packageManager
-        val flag =
-            if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES
-            else PackageManager.GET_SIGNATURES
-        val pkg = requireNotNull(pm.getPackageArchiveInfo(file.absolutePath, flag))
-        require(pkg.packageName == app.packageName && pkg.versionName == r.version)
-        require(PackageInfoCompat.getLongVersionCode(pkg) == r.code.toLong())
-        require(
-            pkg.applicationInfo?.minSdkVersion == r.minimum && r.minimum <= Build.VERSION.SDK_INT
-        )
-        fun signer(info: PackageInfo): String {
-            val signatures =
-                if (Build.VERSION.SDK_INT >= 28) info.signingInfo?.apkContentsSigners
-                else info.signatures
-            val bytes = requireNotNull(signatures?.singleOrNull()).toByteArray()
-            return MessageDigest.getInstance("SHA-256").digest(bytes).hexDigest()
+    private fun archiveInfo(pm: PackageManager, file: File): PackageInfo? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageArchiveInfo(
+                file.absolutePath,
+                PackageManager.PackageInfoFlags.of(0L),
+            )
+        } else {
+            pm.getPackageArchiveInfo(file.absolutePath, 0)
         }
-        require(
-            signer(pkg) == RELEASE_SIGNER &&
-                signer(pm.getPackageInfo(app.packageName, flag)) == RELEASE_SIGNER
-        )
+
+    /**
+     * 校验已下载 APK：
+     * 1. 若发布信息提供 size，则文件字节数必须一致；
+     * 2. 若发布信息提供 SHA-256，则真实摘要必须一致（忽略大小写）；
+     * 3. 必须能解析 APK 且包名与当前应用或正式包名一致；不匹配时给出明确报错。
+     */
+    private fun verify(file: File, r: AndroidRelease) {
+        require(file.isFile && file.length() > 0) { "安装包文件不存在或为空" }
+        if (r.size > 0) {
+            require(file.length() == r.size) { "安装包大小与 GitHub Release 不一致" }
+        }
+        val expected = r.sha256?.takeIf { it.isNotBlank() }
+        if (expected != null) {
+            require(sha256Of(file).equals(expected, ignoreCase = true)) {
+                "安装包 SHA-256 校验失败"
+            }
+        }
+        val pm = app.packageManager
+        val pkg = archiveInfo(pm, file)
+            ?: throw IllegalArgumentException("无法解析安装包，文件可能已损坏")
+        val allowed = setOf(app.packageName, "com.eggleader.home")
+        require(pkg.packageName in allowed) {
+            "安装包包名（${pkg.packageName}）与当前应用不匹配，已拒绝安装"
+        }
     }
 
+    /** 下载 GitHub Release APK 并完成完整性与包名校验。 */
     fun download() {
         val r = state.value.info ?: return
-        if (!current || state.value.progress != null || state.value.checking || BuildConfig.DEBUG)
-            return
-        state.update { it.copy(progress = 0, message = "下载中", prompt = false) }
+        if (!current || state.value.progress != null || state.value.checking) return
+        state.update { it.copy(progress = 0, message = "正在从 GitHub Releases 下载", prompt = false) }
         scope.launch {
             val file = target(r)
             try {
                 withContext(Dispatchers.IO) {
                     folder.mkdirs()
                     folder.listFiles()?.filter { it != file }?.forEach { it.delete() }
-                    if (folder.usableSpace < r.size - file.length() + 1024 * 1024) throw NoSpace()
-                    if (!validApk(file, r))
-                        repo.downloadRelease(r, file) { n ->
-                            state.update { it.copy(progress = n) }
+                    if (r.size > 0 && folder.usableSpace < r.size + 1024 * 1024) throw NoSpace()
+                    if (!validApk(file, r)) {
+                        file.delete()
+                        repo.downloadRelease(r, file) { value ->
+                            state.update { it.copy(progress = value) }
                         }
+                    }
                     verify(file, r)
                 }
-                if (current)
+                if (current) {
                     state.update {
-                        it.copy(progress = null, message = "签名和安装包已验证", ready = true, prompt = true)
+                        it.copy(
+                            progress = null,
+                            message = "安装包完整性与包名已验证，可以安装",
+                            ready = true,
+                            prompt = true,
+                        )
                     }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -205,49 +232,72 @@ class Updates(
                 val reason =
                     when (e) {
                         is NoSpace -> "空间不足，至少预留 ${r.size / 1048576 + 2} MB"
-                        is java.io.IOException -> "下载中断，可继续下载"
+                        is IllegalArgumentException -> {
+                            file.delete()
+                            readable(e, "安装包校验失败，已移除")
+                        }
+                        is java.io.IOException -> readable(e, "下载中断，请检查网络后重试")
                         else -> {
                             file.delete()
                             "安装包校验失败，已移除"
                         }
                     }
-                state.update { it.copy(progress = null, ready = false, message = reason) }
+                state.update {
+                    it.copy(progress = null, ready = false, prompt = false, message = reason)
+                }
             }
         }
     }
 
+    /**
+     * 调起系统安装器：
+     * Android O+ 先检查并引导开启「安装未知应用」权限，
+     * 已授权时通过 AndroidManifest 中真实配置的 `<applicationId>.updates` FileProvider 授权读取。
+     */
     fun install(context: Context) {
         val r = state.value.info ?: return
-        if (!current || !state.value.ready || BuildConfig.DEBUG) return
+        if (!current || !state.value.ready) return
         scope.launch {
             try {
                 val file = target(r)
-                withContext(Dispatchers.IO) {
-                    require(repo.latestRelease() == r)
-                    verify(file, r)
-                }
+                withContext(Dispatchers.IO) { verify(file, r) }
                 if (!current) return@launch
-                if (!app.packageManager.canRequestPackageInstalls()) {
-                    context.startActivity(
+                if (
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                        !app.packageManager.canRequestPackageInstalls()
+                ) {
+                    // 与 AndroidManifest.xml 中 provider 的 authorities 保持一致（${applicationId}.updates）。
+                    val intent =
                         Intent(
                             Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                             Uri.parse("package:${app.packageName}"),
+                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    context.startActivity(intent)
+                    state.update {
+                        it.copy(
+                            message = "请开启「安装未知应用」权限后返回，再次点击安装",
                         )
-                    )
+                    }
                     return@launch
                 }
-                val uri = FileProvider.getUriForFile(app, app.packageName + ".updates", file)
-                context.startActivity(
+                // FileProvider authorities 与清单中声明的 ${applicationId}.updates 严格匹配。
+                val uri =
+                    FileProvider.getUriForFile(app, app.packageName + ".updates", file)
+                val intent =
                     Intent(Intent.ACTION_VIEW)
                         .setDataAndType(uri, "application/vnd.android.package-archive")
-                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                )
+                        .addFlags(
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                Intent.FLAG_ACTIVITY_NEW_TASK
+                        )
+                context.startActivity(intent)
                 state.update { it.copy(prompt = false, message = "等待系统安装确认") }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Diagnostics.record(app, "installer", e)
-                state.update { it.copy(prompt = false, message = "版本不可用或系统限制安装，请重新检查") }
+                val why = readable(e, "版本不可用或系统限制安装，请重新检查更新")
+                state.update { it.copy(prompt = false, message = why) }
             }
         }
     }
@@ -255,6 +305,7 @@ class Updates(
     private class NoSpace : Exception()
 }
 
+/** 更新提示弹窗：展示 GitHub Release 更新说明并引导下载、校验与安装。 */
 @Composable
 fun UpdatePrompt(updates: Updates) {
     val state by updates.state.collectAsStateWithLifecycle()
@@ -276,12 +327,23 @@ fun UpdatePrompt(updates: Updates) {
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(release.notes, color = tokens.textPrimary)
-                Caption("稳定版 · ${release.size / 1048576 + 1} MB")
+                Caption(
+                    "GitHub Releases · " +
+                        if (release.size > 0) "${release.size / 1048576 + 1} MB"
+                        else "大小未知"
+                )
                 if (!state.ready && metered)
                     Text("当前为计费网络，继续将使用移动数据。", color = tokens.warning)
+                if (state.message.isNotBlank() && state.progress == null) {
+                    Text(
+                        state.message,
+                        color = tokens.textSecondary,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
                 if (state.ready)
                     Text(
-                        "已验证来源与签名。按系统提示授权后，返回此处继续安装。",
+                        "已完成安装包完整性与包名校验。按系统提示授权后，返回此处继续安装。",
                         color = tokens.textSecondary,
                     )
             }
@@ -300,6 +362,7 @@ fun UpdatePrompt(updates: Updates) {
     )
 }
 
+/** 设置页更新面板：从 GitHub Releases 在线检查更新、下载并安装。 */
 @Composable
 fun UpdatesPanel(updates: Updates) {
     val state by updates.state.collectAsStateWithLifecycle()
@@ -344,7 +407,7 @@ fun UpdatesPanel(updates: Updates) {
                 mono = true,
             )
         }
-        Caption("应用内双端验签自更新；诊断日志仅记录脱敏错误位置，不包含参数、URL 或用户标识。")
+        Caption("从 GitHub Releases 在线检查更新、下载并安装；诊断日志仅记录脱敏错误位置，不包含参数、URL 或用户标识。")
         if (state.message.isNotBlank()) {
             Text(
                 state.message,
@@ -377,7 +440,10 @@ fun UpdatesPanel(updates: Updates) {
                     ),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
             ) {
-                Text("检查更新", style = MaterialTheme.typography.labelMedium)
+                Text(
+                    if (state.checking) "检查中…" else "检查更新",
+                    style = MaterialTheme.typography.labelMedium,
+                )
             }
             if (state.info != null && state.progress == null) {
                 TextButton(
