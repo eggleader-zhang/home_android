@@ -2530,42 +2530,24 @@ private fun Editor(c: Cinema, p: MoviePage, bundle: JSONObject) {
         }
         if (expanded) {
             HomeCard {
-                Section("站点、方案与追踪")
-                Toggle("动态沿用全部活跃搜索站点", useAllSites) { useAllSites = it }
-                if (useAllSites) {
-                    Detail("将自动使用全部当前活跃的搜索站点，无需单独选择。")
-                } else {
-                    if (sources.isEmpty())
-                        Detail("没有可搜索的站点，请先在家庭服务中配置")
-                    sources.forEach { row ->
-                        val siteId = row.getLong("id")
-                        Toggle(row.text("name"), siteId in sites) {
-                            sites = if (it) sites + siteId else sites - siteId
-                        }
-                    }
-                }
-                Section("入库方案")
-                Chips(
-                    buildList {
-                        add(-1L to "暂无方案")
-                        targets.items
-                            .filter { it.version.isNotBlank() }
-                            .forEach { add(it.id to it.name) }
-                    },
-                    targetId,
-                ) { value ->
-                    targetId = value
-                    if (value < 0L && mode == "auto") {
-                        mode = "manual"
-                        tracking = false
-                    }
-                }
                 if (series) {
                     Section("剧集逐集范围（episode_scope）")
-                    Chips(listOf(false to "按季追踪", true to "逐集选择"), individual) {
-                        individual = it
-                        // 后端规定逐集选择仅支持按集追剧模式，开启时自动切回按集模式避免冲突。
-                        if (it) tvSearchMode = "episodes"
+                    // 使用 FlowRow 而非横向滚动 Row，避免仅两项选项出现嵌套横向滚动并确保滚动定位准确。
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            !individual,
+                            { individual = false },
+                            label = { Text("按季追踪") },
+                        )
+                        FilterChip(
+                            individual,
+                            {
+                                individual = true
+                                // 后端规定逐集选择仅支持按集追剧模式，开启时自动切回按集模式避免冲突。
+                                tvSearchMode = "episodes"
+                            },
+                            label = { Text("逐集选择") },
+                        )
                     }
                     if (individual) {
                         if (selected.isEmpty()) Detail("请先在上方选择要逐集筛选的季")
@@ -2605,6 +2587,36 @@ private fun Editor(c: Cinema, p: MoviePage, bundle: JSONObject) {
                             }
                     } else {
                         Detail("按季范围追踪全部正片集；开启逐集选择可精确指定集数。")
+                    }
+                }
+                Section("站点、方案与追踪")
+                Toggle("动态沿用全部活跃搜索站点", useAllSites) { useAllSites = it }
+                if (useAllSites) {
+                    Detail("将自动使用全部当前活跃的搜索站点，无需单独选择。")
+                } else {
+                    if (sources.isEmpty())
+                        Detail("没有可搜索的站点，请先在家庭服务中配置")
+                    sources.forEach { row ->
+                        val siteId = row.getLong("id")
+                        Toggle(row.text("name"), siteId in sites) {
+                            sites = if (it) sites + siteId else sites - siteId
+                        }
+                    }
+                }
+                Section("入库方案")
+                Chips(
+                    buildList {
+                        add(-1L to "暂无方案")
+                        targets.items
+                            .filter { it.version.isNotBlank() }
+                            .forEach { add(it.id to it.name) }
+                    },
+                    targetId,
+                ) { value ->
+                    targetId = value
+                    if (value < 0L && mode == "auto") {
+                        mode = "manual"
+                        tracking = false
                     }
                 }
                 Toggle("开启独立追踪（enabled）", tracking) { tracking = it }
