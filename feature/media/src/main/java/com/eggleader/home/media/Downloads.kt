@@ -153,6 +153,30 @@ internal fun DownloadPreview(c: Cinema, p: MoviePage, refresh: Long) {
     val request = remember(refresh, target) { mutableStateOf<JSONObject?>(null) }
     Stack {
         Section(p.title, "本次只核对资源信息。确认后才会提交下载。")
+        // 超规则手动选种提示：仅放宽自动筛选规则，空间与冲突预检仍然执行。
+        if (p.allowRuleOverride) {
+            HomeCard(accentBarColor = tokens.warning) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        "超规则手动选种",
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = tokens.textPrimary,
+                    )
+                    HomeBadge(
+                        text = "已放宽自动筛选",
+                        color = tokens.warning,
+                        dot = true,
+                        mono = true,
+                    )
+                }
+                Detail("已放宽自动筛选规则，仍执行空间与冲突预检，请确认覆盖范围与剩余空间。")
+            }
+        }
         if (!candidate)
             Remote(c.app, "mobile/download-targets?media_type=${p.type}", refresh) { list ->
                 if (list.rows().isEmpty()) Detail("没有可用的下载目标")
@@ -172,7 +196,13 @@ internal fun DownloadPreview(c: Cinema, p: MoviePage, refresh: Long) {
         Button(
             {
                 val intent =
-                    json("resource_id" to p.resource, "tmdb_id" to p.id, "media_type" to p.type)
+                    json(
+                        "resource_id" to p.resource,
+                        "tmdb_id" to p.id,
+                        "media_type" to p.type,
+                        // 显式传入纯布尔值，供后端按 strict 模式校验并生成对应签名。
+                        "allow_rule_override" to p.allowRuleOverride,
+                    )
                 if (candidate) {
                     intent.put("sub_id", p.subscription).put("run_id", p.run)
                 } else
@@ -240,6 +270,8 @@ internal fun DownloadPreview(c: Cinema, p: MoviePage, refresh: Long) {
                                 c.notice("预检已过期，请重新核对")
                                 return@ask
                             }
+                            // 直接透传 download-preflight 返回的完整 confirmation 对象，
+                            // 保留其中的 allow_rule_override 与 proof 签名，避免字段丢失或签名失效。
                             c.submit(
                                     if (candidate) "candidate" else "download",
                                     p.resource,

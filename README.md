@@ -88,3 +88,7 @@ AI 中枢沿用实时连接。查看用量只读取历史，主动请求更新�
 首页“问一问”在手机上识别入库、缺集、等待输入和额度用量四种查询。查询具体剧集可输入“《剧名》还缺哪几集”。只发送查询参数，回答依据本人可见记录，不调用外部模型。订阅日报和预计耗尽提醒都默认关闭。系统通知关闭时仍能查阅个人收件箱。
 
 部署与分阶段回退见 [后端说明](https://gitea.eggleader.site/eggleader/home_backend/src/branch/main/README.md)。
+
+## 许可协议
+
+本项目采用 **MIT + NO CLAUDE License (MITNC-1.0)**（`SPDX-License-Identifier: LicenseRef-MITNC-1.0`），详情见 [LICENSE](LICENSE)。

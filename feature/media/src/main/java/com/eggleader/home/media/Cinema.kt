@@ -36,6 +36,8 @@ data class MoviePage(
     val resource: Long = 0,
     val run: Long = 0,
     val version: String = "",
+    val pickMode: Boolean = false,
+    val allowRuleOverride: Boolean = false,
 )
 
 data class Decision(
@@ -177,8 +179,8 @@ class Cinema(
         )
     }
 
-    fun openSubscription(id: Long) {
-        open(MoviePage("订阅详情", subscription = id))
+    fun openSubscription(id: Long, pickMode: Boolean = false) {
+        open(MoviePage("订阅详情", subscription = id, pickMode = pickMode))
     }
 
     fun enterDownloads(id: Long = 0) {
