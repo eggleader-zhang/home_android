@@ -581,13 +581,15 @@ class HomeTest {
         tap("剧集")
         scrollTap("深海观测")
         scrollTap("设置订阅")
-        scrollTap("逐集选择")
+        // 新版极简表单默认折叠高级自定义，逐集选择与季范围需先选季并展开高级自定义区。
         scrollTap("第 1 季")
+        scrollTap("4. 高级自定义（覆盖全局规则/站点/方案）")
+        scrollTap("逐集选择")
         scrollTap("第 3 集 · 缺集")
         scrollTap("第 5 集 · 缺集")
-        scrollTap("核对并保存")
         assertEquals("", sentScope)
-        tap("确认保存")
+        // 无全局自动方案时默认进入手动选种模式，点击底部主按钮直接提交保存。
+        scrollTap("订阅并挑选种子")
         waitFor("查看与调整追踪状态")
         assertEquals("""{"1":[3,5]}""", sentScope)
         assertEquals(0, siteSearches.get())

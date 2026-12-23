@@ -2564,6 +2564,8 @@ private fun Editor(c: Cinema, p: MoviePage, bundle: JSONObject) {
                     Section("剧集逐集范围（episode_scope）")
                     Chips(listOf(false to "按季追踪", true to "逐集选择"), individual) {
                         individual = it
+                        // 后端规定逐集选择仅支持按集追剧模式，开启时自动切回按集模式避免冲突。
+                        if (it) tvSearchMode = "episodes"
                     }
                     if (individual) {
                         if (selected.isEmpty()) Detail("请先在上方选择要逐集筛选的季")
