@@ -6,10 +6,16 @@ import java.security.MessageDigest
 import kotlin.io.path.createTempDirectory
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.asResponseBody
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
+import okio.Buffer
+import okio.ForwardingSource
+import okio.buffer
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -212,6 +218,53 @@ class ReleasesTest {
             assertEquals("application/vnd.github+json", first.getHeader("Accept"))
             assertEquals("egg-home-android", first.getHeader("User-Agent"))
         }
+    }
+
+    @Test
+    fun rejectsUnknownLengthReleaseWithoutReadingBeyondLimit() {
+        val client = oversizedResponse(2 * 1024 * 1024)
+        val error = assertThrows(IOException::class.java) {
+            runBlocking { fetchLatestRelease(client) }
+        }
+        assertEquals("更新信息过大", error.message)
+    }
+
+    @Test
+    fun stopsOversizedApkBeforeWritingTheRemainder() {
+        val info = parseGitHubRelease(releaseJson())
+        val directory = createTempDirectory("release-test-").toFile()
+        val target = File(directory, info.asset.name)
+        try {
+            target.writeText("previous")
+            val error = assertThrows(IOException::class.java) {
+                runBlocking { downloadApk(oversizedResponse(info.size.toInt()), info, target) {} }
+            }
+            assertEquals("安装包大小与发布信息不一致", error.message)
+            assertEquals("previous", target.readText())
+            assertFalse(File(directory, target.name + ".part").exists())
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    // 无 Content-Length 的响应。超过上限后再读一次，就能区分主动中止与读完整个流。
+    private fun oversizedResponse(limit: Int): OkHttpClient {
+        val bytes = Buffer().write(ByteArray(limit + 1))
+        val source = object : ForwardingSource(bytes) {
+            override fun read(sink: Buffer, byteCount: Long): Long {
+                if (bytes.exhausted()) throw IOException("不应继续读取响应")
+                return super.read(sink, byteCount)
+            }
+        }
+        return OkHttpClient.Builder().addInterceptor { chain ->
+            Response.Builder()
+                .request(chain.request())
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .body(source.buffer().asResponseBody())
+                .build()
+        }.build()
     }
 
     @Test

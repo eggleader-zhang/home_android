@@ -544,7 +544,8 @@ private fun hasMetadataMissing(raw: JSONObject): Boolean {
                 "missing",
             )
         if (array != null && array.length() > 0) return true
-        if (source.anyLong("missing_metadata_count", "missing_count") > 0) return true
+        if (source.anyLong("metadata_missing_count", "missing_metadata_count", "missing_count") > 0)
+            return true
         if (source.anyBool("metadata_complete", "metadata_ok", "complete") == false) return true
     }
     val badge = directBadge(raw).lowercase(Locale.ROOT)
@@ -1379,7 +1380,7 @@ internal fun parseMediaMetadata(raw: JSONObject): MediaMetadataStatus {
         ).lowercase(Locale.ROOT)
     val missingCountRaw =
         sources
-            .map { it.anyLong("missing_count", "missing_metadata_count", "missingCount") }
+            .map { it.anyLong("metadata_missing_count", "missing_count", "missing_metadata_count", "missingCount") }
             .firstOrNull { it > 0 }
             ?.toInt() ?: 0
     val flagMissing =
@@ -1476,8 +1477,8 @@ private fun episodeStatusOf(raw: JSONObject): EpisodeStatus {
                 value.anyString("code", "status", "state", "label", "name")
             else -> ""
         }
-    if (text.isNotBlank()) return parseEpisodeStatus(text)
-    return when {
+    val status = when {
+        text.isNotBlank() -> parseEpisodeStatus(text)
         raw.anyBool("in_library", "inLibrary", "complete", "exists", "present", "available") == true ->
             EpisodeStatus.IN_LIBRARY
         raw.anyBool("missing_nfo", "missingNfo", "nfo_missing", "missing_metadata", "missingMetadata") ==
@@ -1487,6 +1488,9 @@ private fun episodeStatusOf(raw: JSONObject): EpisodeStatus {
         raw.anyBool("has_nfo", "hasNfo") == false -> EpisodeStatus.MISSING_NFO
         else -> EpisodeStatus.MISSING
     }
+    return if (status == EpisodeStatus.IN_LIBRARY && raw.anyBool("has_nfo", "hasNfo") == false)
+        EpisodeStatus.MISSING_NFO
+    else status
 }
 
 /** 解析剧集列表，兼容 episodes 数组与按季分组的 seasons[].episodes 结构。 */
@@ -1612,13 +1616,11 @@ internal fun parseTvComparison(source: JSONObject): TvComparison {
             source.optJSONObject("comparison"),
             source,
         )
-    fun firstInt(vararg keys: String): Int {
-        for (obj in countSources) {
-            val value = obj.anyLong(*keys)
-            if (value > 0) return value.toInt()
+    // 详情中的 0 是有效计数，不能回退到列表的估算值。
+    fun firstInt(vararg keys: String): Int? =
+        countSources.firstNotNullOfOrNull { obj ->
+            keys.firstNotNullOfOrNull { key -> obj.optInt(key, -1).takeIf { it >= 0 } }
         }
-        return 0
-    }
     val airedExplicit =
         firstInt(
             "aired_episodes",
@@ -1638,12 +1640,12 @@ internal fun parseTvComparison(source: JSONObject): TvComparison {
             "library_count",
             "inLibraryEpisodes",
         )
-    val airedCount = if (airedExplicit > 0) airedExplicit else episodes.size
+    val airedCount = airedExplicit ?: episodes.size
     val computedInLibrary =
         episodes.count {
             it.status == EpisodeStatus.IN_LIBRARY || it.status == EpisodeStatus.MISSING_NFO
         }
-    val inLibraryCount = if (inLibraryExplicit > 0) inLibraryExplicit else computedInLibrary
+    val inLibraryCount = inLibraryExplicit ?: computedInLibrary
     val missingFromList =
         episodes.filter { it.status == EpisodeStatus.MISSING }.map { it.key }
     val explicitMissingKeys = parseMissingEpisodeKeys(source)
@@ -1651,7 +1653,7 @@ internal fun parseTvComparison(source: JSONObject): TvComparison {
         if (explicitMissingKeys.isNotEmpty()) explicitMissingKeys else missingFromList
     val missingCountExplicit =
         firstInt("missing_episodes_count", "missing_episode_count", "missing_count")
-    val missingCount = maxOf(missingKeys.size, missingCountExplicit)
+    val missingCount = maxOf(missingKeys.size, missingCountExplicit ?: 0)
     val allInLibrary =
         airedCount > 0 && inLibraryCount >= airedCount && missingCount == 0
     return TvComparison(

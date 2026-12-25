@@ -459,6 +459,69 @@ class MediaLibrarySimpleTest {
     }
 
     @Test
+    fun keepsServerReportedMetadataGapsInTheLocalFilter() {
+        val snapshot = parseMediaLibrarySnapshot(
+            JSONObject(
+                """
+                {"items":[
+                  {"tmdb_id":11,"lifecycle_status":"in_library","metadata_missing_count":2},
+                  {"tmdb_id":12,"lifecycle_status":"in_library","metadata_missing_count":0}
+                ]}
+                """
+            )
+        )
+        val filtered = filterMediaLibraryItems(snapshot.items, "metadata_missing")
+        assertEquals(listOf(11L), filtered.map { it.tmdbId })
+        assertEquals("缺元数据", filtered.single().subBadge)
+        val detail = parseMediaMetadata(JSONObject("""{"metadata_missing_count":2}"""))
+        assertFalse(detail.complete)
+        assertEquals(2, detail.missingCount)
+    }
+
+    @Test
+    fun respectsZeroMissingCountInEpisodeDetailOverListEstimate() {
+        val comparison = parseTvComparison(
+            JSONObject(
+                """
+                {"missing_episode_count":1,"episodes":{
+                  "missing_count":0,"aired_count":2,"in_library_count":1,
+                  "missing_codes":[],"seasons":[{"season_number":1,"episodes":[
+                    {"code":"S01E01","status":"in_library"},
+                    {"code":"S01E02","status":"downloading"}
+                  ]}]
+                }}
+                """
+            )
+        )
+        assertEquals(0, comparison.missingCount)
+        assertFalse(comparison.allInLibrary)
+        assertEquals("已入库 1 / 已播 2 集", tvMissingSummary(comparison))
+    }
+
+    @Test
+    fun distinguishesMissingNfoFromMissingEpisodeAndUnknownNfo() {
+        val comparison = parseTvComparison(
+            JSONObject(
+                """
+                {"episodes":[
+                  {"code":"S01E01","status":"in_library","has_nfo":false},
+                  {"code":"S01E02","status":"in_library","has_nfo":null},
+                  {"code":"S01E03","status":"downloading","has_nfo":false},
+                  {"code":"S01E04","status":"missing","has_nfo":false}
+                ]}
+                """
+            )
+        )
+        assertEquals(
+            listOf(EpisodeStatus.MISSING_NFO, EpisodeStatus.IN_LIBRARY,
+                EpisodeStatus.DOWNLOADING, EpisodeStatus.MISSING),
+            comparison.episodes.map { it.status },
+        )
+        assertEquals(2, comparison.inLibraryCount)
+        assertEquals(listOf("S01E04"), comparison.missingKeys)
+    }
+
+    @Test
     fun parsesRealBackendListResponseContract() {
         val snapshot =
             parseMediaSummary(

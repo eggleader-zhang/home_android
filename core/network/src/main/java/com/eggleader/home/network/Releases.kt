@@ -198,10 +198,9 @@ private fun okhttp3.Response.limitedText(limit: Long, what: String): String {
     val payload = body ?: throw IOException("${what}为空")
     if (payload.contentLength() > limit) throw IOException("${what}过大")
     val source = payload.source()
-    source.request(limit)
-    val text = source.readUtf8()
-    if (text.toByteArray(Charsets.UTF_8).size.toLong() > limit) throw IOException("${what}过大")
-    return text
+    // 分块传输和自动解压后可能没有 Content-Length，在解码前检查实际字节数。
+    if (source.request(limit + 1)) throw IOException("${what}过大")
+    return source.readUtf8()
 }
 
 /**
@@ -296,6 +295,8 @@ suspend fun downloadApk(
                         currentCoroutineContext().ensureActive()
                         val count = input.read(buffer)
                         if (count < 0) break
+                        if (info.size > 0 && count > info.size - done)
+                            throw IOException("安装包大小与发布信息不一致")
                         output.write(buffer, 0, count)
                         done += count
                         if (total > 0) {
