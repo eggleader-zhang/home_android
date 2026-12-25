@@ -93,11 +93,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          python3 ci/check-version.py
           version="$(python3 -c 'import json; print(json.load(open("ci/versions.json"))[-1]["version"])')"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "当前版本：$version"
 
-      - name: 打包正式签名 APK 或回退 Debug APK
+      - name: 核验正式签名 APK，仅非发布构建允许使用 Debug 包
         shell: bash
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -107,14 +108,22 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          mkdir -p release-assets
+          mkdir release-assets
           tools="$ANDROID_HOME/build-tools/36.0.0"
           unsigned="app/build/outputs/apk/release/app-release-unsigned.apk"
-          if [[ -n "$ANDROID_KEYSTORE_BASE64" && -n "$ANDROID_KEYSTORE_PASSWORD" && -n "$ANDROID_KEY_ALIAS" && -n "$ANDROID_KEY_PASSWORD" ]]; then
+          name="home-android-${VERSION}.apk"
+          out="release-assets/$name"
+          # 本机签名时，临时分支仅传送当前提交对应的 APK，摘要由主线版本账本固定。
+          candidate="refs/remotes/origin/release-assets/$(git rev-parse HEAD)"
+          if git show-ref --verify --quiet "$candidate"; then
+            git show "$candidate:$name" > "$out"
+            digest="$(python3 -c 'import json; print(json.load(open("ci/versions.json"))[-1]["apk_sha256"])')"
+            [[ "$digest" =~ ^[a-f0-9]{64}$ ]]
+            printf '%s  %s\n' "$digest" "$out" | sha256sum -c -
+          elif [[ -n "$ANDROID_KEYSTORE_BASE64" && -n "$ANDROID_KEYSTORE_PASSWORD" && -n "$ANDROID_KEY_ALIAS" && -n "$ANDROID_KEY_PASSWORD" ]]; then
             echo "检测到正式签名 Secrets，使用 zipalign 与 apksigner 正式签名"
             keystore="$RUNNER_TEMP/release.keystore"
             aligned="$RUNNER_TEMP/app-release-aligned.apk"
-            out="release-assets/home-android-${VERSION}.apk"
             printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
             "$tools/zipalign" -f -p 4 "$unsigned" "$aligned"
             "$tools/apksigner" sign \
@@ -124,14 +133,27 @@ jobs:
               --key-pass env:ANDROID_KEY_PASSWORD \
               --v4-signing-enabled false \
               --out "$out" "$aligned"
-            "$tools/apksigner" verify --verbose --print-certs "$out"
             rm -f "$keystore" "$aligned"
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "未找到正式签名包或正式签名配置，停止发布" >&2
+            exit 1
           else
             echo "未配置正式签名密钥，回退输出可安装的 Debug APK"
             debug="app/build/outputs/apk/debug/app-debug.apk"
             out="release-assets/home-android-${VERSION}-debug.apk"
             cp "$debug" "$out"
-            "$tools/apksigner" verify --verbose --print-certs "$out"
+          fi
+          "$tools/apksigner" verify --verbose --print-certs "$out" | tee "$RUNNER_TEMP/signer.txt"
+          if [[ "$out" == "release-assets/$name" ]]; then
+            grep -Fx 'Number of signers: 1' "$RUNNER_TEMP/signer.txt"
+            grep -Fx 'Signer #1 certificate SHA-256 digest: ccb6c6c4537abec1147f45c64eda1da693c210d313ae35542618b98ce3c66c8f' "$RUNNER_TEMP/signer.txt"
+            code="$(python3 -c 'import json; print(json.load(open("ci/versions.json"))[-1]["code"])')"
+            "$tools/aapt" dump badging "$out" > "$RUNNER_TEMP/badging.txt"
+            grep -F "package: name='com.eggleader.home' versionCode='$code' versionName='$VERSION'" "$RUNNER_TEMP/badging.txt"
+            if grep -q '^application-debuggable' "$RUNNER_TEMP/badging.txt"; then exit 1; fi
+          fi
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            cp ci/release-notes.md release-assets/release-notes.md
           fi
           # 生成不含路径前缀的 SHA256SUMS，便于 App 端按 APK 文件名直接匹配校验。
           (cd release-assets && sha256sum *.apk > SHA256SUMS)
@@ -176,7 +198,8 @@ jobs:
       - name: 创建或更新 GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
+          body_path: release-assets/release-notes.md
+          fail_on_unmatched_files: true
           files: |
             release-assets/*.apk
             release-assets/SHA256SUMS
