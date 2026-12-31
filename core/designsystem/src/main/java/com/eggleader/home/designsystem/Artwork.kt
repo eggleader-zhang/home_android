@@ -100,6 +100,24 @@ private fun safeProxyPath(path: String): Boolean {
     return segments.isNotEmpty() && segments.all { it.isNotEmpty() && it != "." && it != ".." }
 }
 
+/** 按 2 的幂采样，让长边不超过 768 像素。部分系统的 inSampleSize 初始值为 0。 */
+internal fun artworkSampleSize(width: Int, height: Int): Int? {
+    if (width !in 1..8192 || height !in 1..8192) return null
+    val longest = maxOf(width, height)
+    var sample = 1
+    while (longest > 768 * sample) sample *= 2
+    return sample
+}
+
+/** 在线图片和离线封面共用解码逻辑，调用方在后台线程执行。 */
+fun decodeArtworkThumbnail(data: ByteArray): Bitmap? {
+    val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(data, 0, data.size, options)
+    options.inSampleSize = artworkSampleSize(options.outWidth, options.outHeight) ?: return null
+    options.inJustDecodeBounds = false
+    return BitmapFactory.decodeByteArray(data, 0, data.size, options)
+}
+
 object ArtCache {
     private const val MAX = 256L * 1024 * 1024
     private val pool =
@@ -174,17 +192,7 @@ object ArtCache {
                             body.bytes()
                         }
                     }
-                val meta = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeByteArray(data, 0, data.size, meta)
-                if (meta.outHeight !in 1..8192 || meta.outWidth !in 1..8192) return@withLock null
-                val opts =
-                    BitmapFactory.Options().apply {
-                        while (
-                            maxOf(meta.outWidth, meta.outHeight) / inSampleSize > 768
-                        ) inSampleSize *= 2
-                    }
-                val bitmap =
-                    BitmapFactory.decodeByteArray(data, 0, data.size, opts) ?: return@withLock null
+                val bitmap = decodeArtworkThumbnail(data) ?: return@withLock null
                 ensureActive()
                 synchronized(gate) {
                     if (generation == epoch) {

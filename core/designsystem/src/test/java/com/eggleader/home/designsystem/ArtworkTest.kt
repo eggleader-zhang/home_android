@@ -6,6 +6,25 @@ import org.junit.Test
 
 class ArtworkTest {
     @Test
+    fun samplesFromOneUsingTheLongerEdge() {
+        assertEquals(1, artworkSampleSize(1, 1))
+        assertEquals(1, artworkSampleSize(342, 513))
+        assertEquals(1, artworkSampleSize(768, 768))
+        assertEquals(2, artworkSampleSize(769, 512))
+        assertEquals(2, artworkSampleSize(512, 1536))
+        assertEquals(4, artworkSampleSize(1537, 1000))
+        assertEquals(16, artworkSampleSize(1, 8192))
+    }
+
+    @Test
+    fun rejectsInvalidOrOversizedArtworkBeforeDecoding() {
+        for (bad in listOf(-1, 0, 8193, Int.MAX_VALUE)) {
+            assertNull(artworkSampleSize(bad, 512))
+            assertNull(artworkSampleSize(512, bad))
+        }
+    }
+
+    @Test
     fun acceptsTmdbAndNormalizesAbsoluteUrl() {
         assertEquals(ArtworkSource.Tmdb("/poster.jpg"), resolveArtworkSource("/poster.jpg"))
         assertEquals(

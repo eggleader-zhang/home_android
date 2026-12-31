@@ -172,29 +172,12 @@ internal fun PlayerSheet(st: Studio, state: NowPlaying) {
                             if (song.offline) {
                                 val art by
                                     produceState<android.graphics.Bitmap?>(null, song) {
+                                        value = null
                                         val bytes = st.audio.art(song) ?: return@produceState
-                                        val o =
-                                            android.graphics.BitmapFactory.Options().apply {
-                                                inJustDecodeBounds = true
-                                            }
-                                        android.graphics.BitmapFactory.decodeByteArray(
-                                            bytes,
-                                            0,
-                                            bytes.size,
-                                            o,
-                                        )
-                                        if (o.outWidth !in 1..8192 || o.outHeight !in 1..8192)
-                                            return@produceState
-                                        o.inJustDecodeBounds = false
-                                        while (maxOf(o.outWidth, o.outHeight) / o.inSampleSize > 768)
-                                            o.inSampleSize *= 2
                                         value =
-                                            android.graphics.BitmapFactory.decodeByteArray(
-                                                bytes,
-                                                0,
-                                                bytes.size,
-                                                o,
-                                            )
+                                            withContext(Dispatchers.Default) {
+                                                decodeArtworkThumbnail(bytes)
+                                            }
                                     }
                                 val image = art
                                 if (image == null)
