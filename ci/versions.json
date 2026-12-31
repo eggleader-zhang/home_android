@@ -10,5 +10,6 @@
   {"code": 9, "version": "2.0.0"},
   {"code": 10, "version": "2.1.0"},
   {"code": 11, "version": "2.2.0"},
-  {"code": 12, "version": "2.2.1", "apk_sha256": "13c761f648e59c2cbbc9050644fd04f7b71ef4d903bc3688063a090b3cc9d899"}
+  {"code": 12, "version": "2.2.1", "apk_sha256": "13c761f648e59c2cbbc9050644fd04f7b71ef4d903bc3688063a090b3cc9d899"},
+  {"code": 13, "version": "2.2.2", "apk_sha256": "40c027f250eed4486b1a9df74654f29399d9d614eff363d9e692b57f43e5d480"}
 ]
