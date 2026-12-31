@@ -1906,7 +1906,7 @@ internal fun MediaLibrarySimple(c: Cinema, refresh: Long) {
                 return@LaunchedEffect
             }
             snapshot = result
-            if (!preserveTime && result.lastSyncedAt > 0) lastSynced = result.lastSyncedAt
+            if (!syncing && !preserveTime && result.lastSyncedAt > 0) lastSynced = result.lastSyncedAt
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

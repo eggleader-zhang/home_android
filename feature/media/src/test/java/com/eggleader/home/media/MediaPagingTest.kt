@@ -1,5 +1,6 @@
 package com.eggleader.home.media
 
+import com.eggleader.home.model.Fault
 import java.io.IOException
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
@@ -44,6 +45,49 @@ class MediaPagingTest {
         }
         assertTrue(librarySyncResult(good, null).complete)
         assertFalse(librarySyncResult(null, JSONObject("""{"status":"SUCCESS"}""")).complete)
+    }
+
+    @Test
+    fun redactedFailuresAreStillFailures() {
+        val receipt = JSONObject("""{"complete":true}""")
+        for (field in listOf("error_message", "error")) {
+            val status = JSONObject("""{"status":"SUCCESS"}""").put(field, "https://private/file")
+            val result = librarySyncResult(receipt, status)
+            assertFalse(result.complete)
+            assertFalse(result.text.contains("private"))
+        }
+        assertTrue(librarySyncResult(receipt, JSONObject("""{"status":"SUCCESS","error_message":null}""")).complete)
+    }
+
+    @Test
+    fun onlyDefiniteRejectionEndsAnUnobservedWrite() = runBlocking {
+        for (code in listOf(403, 408, 422, 503)) {
+            var writes = 0
+            var reads = 0
+            val result = synchronizeLibrary(
+                read = { reads++; JSONObject("""{"status":"FAILED","started_at":"old"}""") },
+                submit = { writes++; throw Fault(code, "private") },
+                report = {},
+                checkOnly = false,
+            )
+            val rejected = code == 403 || code == 422
+            assertEquals(!rejected, result.uncertain)
+            assertEquals(rejected, result.text.contains("被拒绝"))
+            assertFalse(result.text.contains("private"))
+            assertEquals(1, writes)
+            assertEquals(if (rejected) 1 else 2, reads)
+        }
+    }
+
+    @Test
+    fun changedStartTimeCanConfirmACompletedWrite() = runBlocking {
+        var reads = 0
+        val result = synchronizeLibrary(
+            read = { JSONObject("""{"status":"SUCCESS"}""").put("started_at", ++reads) },
+            submit = { throw IOException() }, report = {}, checkOnly = false,
+        )
+        assertTrue(result.complete)
+        assertEquals(2, reads)
     }
 
     @Test
