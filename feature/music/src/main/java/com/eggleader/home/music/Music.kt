@@ -463,6 +463,14 @@ private fun Collection(st: Studio, history: Boolean) {
     }
 }
 
+// Plex offsets count raw records including those filtered by the server.
+internal fun JSONObject.catalogNext(offset: Int, limit: Int): Int {
+    require(optInt("offset", offset) == offset)
+    val next = optInt("next_offset", offset + limit)
+    require(next > offset && next <= offset + limit && next <= 1_000_000)
+    return next
+}
+
 @Composable
 private fun Catalog(st: Studio, p: Shelf) {
     val tokens = LocalHomeTokens.current
@@ -525,12 +533,12 @@ private fun Catalog(st: Studio, p: Shelf) {
         var sort by rememberSaveable { mutableStateOf("recent") }
         var text by rememberSaveable { mutableStateOf("") }
         var q by remember { mutableStateOf(text) }
-        var page by rememberSaveable { mutableIntStateOf(0) }
+        var offsets by rememberSaveable(p, type, sort, q) { mutableStateOf(listOf(0)) }
+        val page = offsets.lastIndex
         LaunchedEffect(text) {
             delay(300)
             if (text != q) {
                 q = text
-                page = 0
             }
         }
         if (root) {
@@ -560,7 +568,6 @@ private fun Catalog(st: Studio, p: Shelf) {
                         .let { names -> { key: String -> names[key] ?: key } },
                 onSelect = {
                     type = it
-                    page = 0
                 },
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -572,7 +579,6 @@ private fun Catalog(st: Studio, p: Shelf) {
                         .let { names -> { key: String -> names[key] ?: key } },
                 onSelect = {
                     sort = it
-                    page = 0
                 },
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -581,7 +587,8 @@ private fun Catalog(st: Studio, p: Shelf) {
             if (root)
                 "music/servers/$server/libraries/${p.library}/items?kind=$type&query=${query(q)}&sort=$sort"
             else "music/servers/$server/items/${p.id}/children?kind=$type"
-        Remote(st.api, "$path&offset=${page*30}&limit=30", st.refresh) { data ->
+        val currentOffset = offsets.last()
+        Remote(st.api, "$path&offset=$currentOffset&limit=30", st.refresh) { data ->
             val rows = data.rows()
             if (type == "track") {
                 if (p.name == "专辑" && (data.optBoolean("has_more") || page > 0)) {
@@ -592,9 +599,11 @@ private fun Catalog(st: Studio, p: Shelf) {
                             do {
                                 val batch = st.api.read("$path&offset=$offset&limit=100")
                                 all += batch.rows().map { it.song() }
-                                offset += 100
-                            } while (batch.optBoolean("has_more") && offset < 1000)
-                            require(all.size < 1000)
+                                if (!batch.optBoolean("has_more")) break
+                                offset = batch.catalogNext(offset, 100)
+                                require(offset < 1000)
+                            } while (true)
+                            require(all.isNotEmpty() && all.size < 1000)
                             st.preview =
                                 st.audio.preview(all, "专辑 · " + p.title + " #$server/${p.id}")
                         }
@@ -665,7 +674,13 @@ private fun Catalog(st: Studio, p: Shelf) {
                     }
                 }
             }
-            Step(page, data.optBoolean("has_more")) { page = it }
+            val more = data.optBoolean("has_more")
+            val next = if (more) runCatching { data.catalogNext(currentOffset, 30) }.getOrNull() else null
+            if (more && next == null) Detail("曲库分页异常，请刷新后重试")
+            Step(page, next != null) {
+                if (offsets.lastIndex == page)
+                    offsets = if (it < page) offsets.dropLast(1) else offsets + requireNotNull(next)
+            }
         }
     }
 }

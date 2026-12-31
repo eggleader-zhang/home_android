@@ -99,7 +99,16 @@ internal constructor(
         verb: String,
     ): Change<JSONObject> {
         require(type in setOf("subscription", "candidate", "download", "owned_download"))
-        val p = Pending(type, id, goal = true)
+        // Only non-replayable identity/state hints are retained for expired receipts.
+        val hint = when {
+            type == "subscription" && verb == "POST" ->
+                body.optString("media_type") + "/" + body.optLong("tmdb_id")
+            type == "candidate" && route.endsWith("/scan") -> "scan"
+            type == "owned_download" -> body.optString("action")
+            type in setOf("candidate", "download") -> "resource"
+            else -> ""
+        }
+        val p = Pending(type, id, hash = hint, goal = true)
         return operations.perform(p) { api.features.command(p.requestKey, route, body, verb) }
     }
 
@@ -306,6 +315,33 @@ internal constructor(
             api.revoke(device.id)
         }
 
+    private suspend fun confirmedAfterExpiry(p: Pending): Boolean {
+        if (System.currentTimeMillis() - p.since < 7 * 86400000L) return false
+        val response =
+            when {
+                p.type == "subscription" && p.hash.matches(Regex("(movie|tv)/[1-9][0-9]*")) ->
+                    read("mobile/media/subscriptions?media_type=${p.hash.substringBefore('/')}&tmdb_id=${p.hash.substringAfter('/')}")
+                p.type == "owned_download" && p.hash in setOf("pause", "resume") ->
+                    read("mobile/downloads/progress?ids=${p.id}")
+                p.type in setOf("candidate", "download") && p.hash == "resource" ->
+                    read("mobile/downloads/progress?resource_id=${p.id}")
+                else -> return false
+            }
+        val items = response.optJSONArray("items") ?: return false
+        return (0 until items.length()).any { index ->
+            val item = items.optJSONObject(index) ?: return@any false
+            when (p.type) {
+                "subscription" ->
+                    item.optLong("id") > 0 && item.optString("status").let { it.isNotBlank() && it != "archived" } &&
+                        item.optString("media_type") + "/" + item.optLong("tmdb_id") == p.hash
+                "owned_download" -> item.optLong("id") == p.id &&
+                    item.optString("action") == if (p.hash == "pause") "resume" else "pause"
+                else -> item.optLong("resource_id") == p.id &&
+                    item.optLong("confirmed_at") >= p.since / 1000 && item.optLong("id") > 0
+            }
+        }
+    }
+
     suspend fun reconcile() = operations.resolve { p ->
         if (
             p.type in setOf("tracking", "torrent") &&
@@ -326,7 +362,9 @@ internal constructor(
                 try {
                     api.sync.receipt(p.requestKey)
                 } catch (e: Fault) {
-                    if (e.status == 404) "check" else throw e
+                    if (e.status != 404) throw e
+                    if (confirmedAfterExpiry(p)) return@resolve "已从本人记录核实当前状态，未重发操作"
+                    "check"
                 }
             return@resolve when (result) {
                 "applied" -> "服务端已完成操作，请查看原记录"

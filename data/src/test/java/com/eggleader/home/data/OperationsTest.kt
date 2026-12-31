@@ -103,12 +103,32 @@ class OperationsTest {
         assertTrue(ops.perform(action.copy(id = 43)) { "other" } is Change.Applied)
         assertTrue(ops.perform(action.copy(id = 44)) { throw IOException() } is Change.Uncertain)
         assertEquals(42L, ops.pending()?.id)
-        assertTrue(ops.resolve { throw Fault(404, "gone") }.contains("未重发"))
+        val message = ops.resolve {
+            if (it.id == 42L) throw Fault(404, "gone")
+            throw Fault(503, "offline")
+        }
+        assertTrue(message.contains("未重发"))
         assertEquals(44L, ops.pending()?.id)
         runCatching { ops.resolve { throw Fault(503, "offline") } }
         assertEquals(44L, ops.pending()?.id)
         ops.resolve { throw Fault(403, "forbidden") }
         assertNull(ops.pending())
+    }
+
+    @Test
+    fun unresolvedReceiptDoesNotBlockOtherResourcesOrReplayAnything() = runTest {
+        for (id in 1L..3L) {
+            memory.start(PendingAction("one/$id", "download", id, "", true, id))
+        }
+        val checked = mutableListOf<Long>()
+        val message = ops.resolve {
+            checked += it.id
+            if (it.id == 1L) throw Fault(404, "missing receipt")
+            if (it.id == 2L) "applied" else "failed"
+        }
+        assertEquals(listOf(1L, 2L, 3L), checked)
+        assertTrue(message.contains("仍有 1 项"))
+        assertEquals(listOf(1L), memory.pending("one").map { it.id })
     }
 
     @Test

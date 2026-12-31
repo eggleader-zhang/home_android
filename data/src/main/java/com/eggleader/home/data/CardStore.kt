@@ -80,8 +80,10 @@ internal constructor(
         check()
         val stamp = db.get(owner, domain, "@cursor") ?: return emptyList()
         if (now() - stamp.fetched !in 0..7 * 86400000L) return emptyList()
-        return db.items(owner, domain).map { row ->
+        return db.items(owner, domain).mapNotNull { row ->
             val data = JSONObject(row.json)
+            if (domain == "subscriptions" && data.optString("detail").endsWith(" · archived"))
+                return@mapNotNull null
             Row(
                 row.item.toLong(),
                 data.getString("title"),

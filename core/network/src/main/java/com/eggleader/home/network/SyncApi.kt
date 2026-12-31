@@ -59,8 +59,11 @@ internal constructor(
             json.getBoolean("more"),
             json.rows().map {
                 val id = it.getLong("id")
+                val value = it.optJSONObject("card")
+                if (domain == "subscriptions" && value?.optString("status") == "archived")
+                    return@map Revision(id, it.str("version"), true, null)
                 val card =
-                    it.optJSONObject("card")?.let { data ->
+                    value?.let { data ->
                         require(id == data.getLong("id"))
                         val status = data.str("status")
                         if (domain == "subscriptions")

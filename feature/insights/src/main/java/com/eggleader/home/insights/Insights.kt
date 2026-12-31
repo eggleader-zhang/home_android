@@ -183,16 +183,27 @@ internal fun Results(
     period: Long = 0,
     section: @Composable (JSONObject) -> Unit,
 ) {
-    var page by remember(route) { mutableIntStateOf(0) }
+    var page by remember(i.family, route) { mutableIntStateOf(0) }
+    var anchor by remember(i.family, route) { mutableStateOf<JSONObject?>(null) }
+    val first = anchor.takeIf { page > 0 }
+    val bounds = if (first != null && first.has("start") && first.has("end")) {
+        "&start=${first.getLong("start")}&end=${first.getLong("end")}" +
+            if (first.has("busy") && route.startsWith("mobile/ai/timeline?")) "&summary=false" else ""
+    } else ""
     val connector = if ('?' in route) "&" else "?"
     Remote(
         i.family,
-        route + connector + "limit=$step&cursor=${page*step}",
+        route + connector + "limit=$step&cursor=${page*step}" + bounds,
         refresh,
         period = period,
         clearOnError = true,
     ) { data ->
-        section(data)
+        if (first != null && first.has("busy") && !data.has("busy")) {
+            val enriched = JSONObject(data.toString())
+            enriched.put("busy", first.optLong("busy"))
+            enriched.put("unknown", first.optLong("unknown"))
+            section(enriched)
+        } else section(data)
         if (page > 0 || data.optBoolean("more"))
             Row(
                 Modifier.fillMaxWidth(),
@@ -201,7 +212,10 @@ internal fun Results(
             ) {
                 TextButton({ page-- }, enabled = page > 0) { Text("上一页") }
                 Detail("第 ${page+1} 页")
-                TextButton({ page++ }, enabled = data.optBoolean("more")) { Text("下一页") }
+                TextButton({
+                    if (page == 0 && route.startsWith("mobile/ai/")) anchor = data
+                    page++
+                }, enabled = data.optBoolean("more")) { Text("下一页") }
             }
     }
 }

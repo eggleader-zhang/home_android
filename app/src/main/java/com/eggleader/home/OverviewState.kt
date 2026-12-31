@@ -223,7 +223,6 @@ class OverviewState(private val ws: Workspace, private val scope: CoroutineScope
             }
         }
         launch {
-            layout.join()
             // 各分区摘要同时服务卡片与顶部核心 KPI，因此不受布局隐藏影响。
             repo.sections
                 .forEach { section ->
@@ -240,6 +239,8 @@ class OverviewState(private val ws: Workspace, private val scope: CoroutineScope
                             state.update { it.copy(cards = it.cards + (section to values)) }
                     }
                 }
+            // Only the optional downloads preview depends on the resolved layout.
+            layout.join()
             if (
                 repo.supports("changes") &&
                     repo.maySee(Page.Downloads) &&

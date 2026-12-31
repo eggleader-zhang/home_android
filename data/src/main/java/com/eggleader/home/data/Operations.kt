@@ -18,7 +18,13 @@ class Operations(
 
     suspend fun pending() = db.pending(owner).firstOrNull()?.value()
 
-    private fun key(p: Pending) = "$owner/${p.type}/${p.id}/${p.hash}"
+    // Metadata for recovery must not change the lock of an older pending operation.
+    private fun key(p: Pending): String {
+        val suffix = if (p.type in receiptOnly) "" else p.hash
+        return "$owner/${p.type}/${p.id}/$suffix"
+    }
+
+    private val receiptOnly = setOf("subscription", "candidate", "download", "owned_download")
 
     suspend fun <T> perform(p: Pending, write: suspend () -> T): Change<T> {
         if (!lock.tryLock()) return Change.Rejected("上一项操作尚未完成")
@@ -51,22 +57,41 @@ class Operations(
     }
 
     suspend fun resolve(read: suspend (Pending) -> String): String = lock.withLock {
-        val row = db.pending(owner).firstOrNull() ?: return@withLock "没有待核对的操作"
-        ensureCurrent()
-        val current =
-            try {
-                read(row.value())
-            } catch (e: Fault) {
-                when (e.status) {
-                    404,
-                    410 -> "资源已不存在或不可见，未重发操作"
-                    403 -> "当前权限无法查看该资源，未重发操作"
-                    else -> throw e
+        val rows = db.pending(owner)
+        if (rows.isEmpty()) return@withLock "没有待核对的操作"
+        var done = 0
+        var last = ""
+        var issue: Exception? = null
+        for (row in rows) {
+            ensureCurrent()
+            val pending = row.value()
+            val result =
+                try {
+                    read(pending)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // A missing business record and a missing command receipt have different meanings.
+                    when {
+                        pending.type !in receiptOnly && e is Fault && e.status in setOf(404, 410) ->
+                            "资源已不存在或不可见，未重发操作"
+                        pending.type !in receiptOnly && e is Fault && e.status == 403 ->
+                            "当前权限无法查看该资源，未重发操作"
+                        else -> {
+                            if (issue == null) issue = e
+                            continue
+                        }
+                    }
                 }
-            }
+            ensureCurrent()
+            db.finish(row.owner)
+            last = result
+            done++
+        }
         ensureCurrent()
-        db.finish(row.owner)
-        current
+        if (done == 0 && issue != null) throw issue
+        if (rows.size == 1) last
+        else "已核对 $done 项，仍有 ${rows.size - done} 项待核对。未重发操作。"
     }
 
     suspend fun invalidate() = lock.withLock { db.pending(owner).forEach { db.finish(it.owner) } }
