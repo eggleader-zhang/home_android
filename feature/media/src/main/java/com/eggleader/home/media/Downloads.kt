@@ -328,7 +328,22 @@ internal fun Downloads(c: Cinema, p: MoviePage, refresh: Long) {
             now = System.currentTimeMillis() / 1000
         }
     }
-    Remote(c.app, url, refresh, if (single) 3000L else 10000L) { list ->
+    Remote(c.app, url, refresh, if (single) 3000L else 10000L,
+        initialRead = if (single) null else { publish ->
+            val basic = c.app.read("$url&live=false")
+            val ids = basic.optJSONArray("sample_ids")
+            if (ids == null || ids.length() == 0) basic
+            else {
+                val requested = (0 until ids.length()).map { ids.getLong(it) }
+                require(requested.size <= 30 && requested.all { it > 0 })
+                publish(basic)
+                val samples = c.app.read("mobile/downloads/progress?limit=30&ids=" + requested.joinToString(","))
+                    .rows().associateBy { it.getLong("id") }
+                val merged = basic.rows().map { row -> samples[row.getLong("id")] ?: row }
+                JSONObject(basic.toString()).put("items", org.json.JSONArray(merged))
+            }
+        },
+    ) { list ->
         Stack {
             val rows = list.rows()
             if (rows.isEmpty()) {

@@ -189,6 +189,7 @@ fun Remote(
     emptyIfUnavailable: Boolean = false,
     fetch: (suspend () -> JSONObject)? = null,
     clearOnError: Boolean = false,
+    initialRead: (suspend ((JSONObject) -> Unit) -> JSONObject)? = null,
     content: @Composable (JSONObject) -> Unit,
 ) {
     val owner = LocalLifecycleOwner.current
@@ -201,7 +202,15 @@ fun Remote(
             do {
                 busy = value == null
                 try {
-                    val result = if (fetch != null) fetch() else family.read(path)
+                    val result = when {
+                        initialRead != null && value == null -> initialRead { first ->
+                            ensureActive()
+                            value = first
+                            busy = false
+                        }
+                        fetch != null -> fetch()
+                        else -> family.read(path)
+                    }
                     ensureActive()
                     value = result
                     error = ""

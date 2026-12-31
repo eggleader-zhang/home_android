@@ -109,6 +109,9 @@ data class Feed(
     val tracking: Tracking? = null,
     val devices: List<DeviceSession> = emptyList(),
     val people: List<Link> = emptyList(),
+    val sites: List<TrackerSite> = emptyList(),
+    val siteOffset: Int = 0,
+    val siteRevision: Long = 0,
     val messages: List<Notice> = emptyList(),
     val songs: List<Song> = emptyList(),
     val torrents: List<Torrent> = emptyList(),
@@ -278,14 +281,28 @@ class Workspace(val app: HomeApp, val repo: Repository, parent: CoroutineScope) 
                         Page.Runs ->
                             if (target.id != null) Feed(rows = listOf(repo.run(target.id)))
                             else old.append(repo.runs(old.rows.size, target.attention))
-                        Page.Sites -> old.append(repo.sites(old.rows.size))
+                        Page.Sites -> {
+                            val page = repo.sites(old.siteOffset)
+                            val added = page.getJSONArray("items").length()
+                            val next = old.siteOffset + added
+                            old.copy(
+                                sites = (old.sites + parseTrackerSites(page)).distinctBy { it.id },
+                                siteOffset = next,
+                                siteRevision = if (more) old.siteRevision else ticket,
+                                more = added > 0 && next < page.getInt("total"),
+                            )
+                        }
                         Page.Downloads -> old.append(repo.downloads(old.rows.size))
                         Page.Torrents ->
                             if (target.id == null) Feed(entries = repo.downloaders())
                             else Feed(torrents = repo.torrents(target.id))
                         Page.Settings ->
                             if (repo.mobile) Feed(devices = repo.sessions()) else Feed()
-                        Page.Members -> Feed(people = repo.members())
+                        Page.Members -> {
+                            val batch = repo.members(old.people.size)
+                            val people = (old.people + batch.items).distinctBy { it.id }
+                            Feed(people = people, more = batch.more && people.size > old.people.size)
+                        }
                         Page.Inbox -> {
                             val batch = repo.recent(old.messages.lastOrNull()?.id)
                             app.clearAlert()

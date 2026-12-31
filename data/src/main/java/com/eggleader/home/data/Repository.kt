@@ -75,7 +75,7 @@ internal constructor(
 
     override suspend fun read(route: String): JSONObject {
         checkSession()
-        if (simpleMediaRoute(route)) {
+        if (simpleMediaRoute(route) || route == "media-library/sync/status") {
             return api.mediaLibraryRead(route).also { checkSession() }
         }
         val raw = reads.run("read/$route") { api.features.read(route).toString() }
@@ -183,7 +183,7 @@ internal constructor(
 
     suspend fun sites(offset: Int) = api.sites(offset)
 
-    suspend fun members() = api.members()
+    suspend fun members(offset: Int) = api.members(offset)
 
     suspend fun sessions() = api.sessions()
 

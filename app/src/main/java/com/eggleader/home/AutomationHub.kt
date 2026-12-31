@@ -675,14 +675,44 @@ private fun AutomationTaskCard(
 
 /** 执行历史页签：按任务类型筛选、耗时/计数展示与错误详情展开。 */
 @Composable
+private fun JobTypeFilter(
+    ws: Workspace, version: Any?, current: String, loaded: List<String>, select: (String) -> Unit,
+) {
+    val options = rememberHubRemote("job-options", version) {
+        jsonRows(ws.repo.read("jobs/task-options")).associate {
+            it.getString("task_key") to it.optString("name")
+        }
+    }
+    val names = (options as? HubRemote.Ok)?.value.orEmpty()
+    val types = listOf("全部") + (names.keys + loaded + current)
+        .filter { it.isNotBlank() && it != "全部" }.distinct().sorted()
+    if (types.size > 1)
+        HomeSectionTabs(
+            items = types, selected = current,
+            label = { if (it == "全部") it else names[it].orEmpty().ifBlank { automationJobLabel(it) } },
+            onSelect = select, modifier = Modifier.fillMaxWidth(),
+        )
+}
+
+internal fun jobPagePath(pager: HubPager, section: String, type: String): String {
+    require(section == "history" || section == "logs")
+    return pager.path("jobs/$section") + if (type == "全部") "" else
+        "&job_type=" + java.net.URLEncoder.encode(type, "UTF-8")
+}
+
+@Composable
 private fun JobHistoryTab(ws: Workspace, version: Any?, onRefresh: () -> Unit) {
     val tokens = LocalHomeTokens.current
     val repo = ws.repo
-    val load =
-        rememberHubRemote("job-history", version) {
-            parseJobHistory(repo.read("jobs/history?limit=50"))
-        }
     var filter by remember { mutableStateOf("全部") }
+    val pager = rememberHubPager(filter, 50)
+    val path = jobPagePath(pager, "history", filter)
+    val load = rememberHubRemote(path, version) {
+        pager.parse(repo.read(path), ::parseJobHistory)
+    }
+    JobTypeFilter(ws, version, filter, (load as? HubRemote.Ok)?.value.orEmpty().map { it.jobType }) {
+        filter = it
+    }
     var expanded by remember { mutableStateOf<Set<Long>>(emptySet()) }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         when (load) {
@@ -712,27 +742,9 @@ private fun JobHistoryTab(ws: Workspace, version: Any?, onRefresh: () -> Unit) {
                         Detail("后台任务执行后会在此显示历史记录。")
                     }
                 } else {
-                    val types =
-                        listOf("全部") +
-                            items
-                                .map { it.jobType }
-                                .filter { it.isNotBlank() }
-                                .distinct()
-                                .sorted()
-                    val effectiveFilter = if (filter in types) filter else "全部"
-                    if (types.size > 1)
-                        HomeSectionTabs(
-                            items = types,
-                            selected = effectiveFilter,
-                            label = { if (it == "全部") it else automationJobLabel(it) },
-                            onSelect = { filter = it },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    val filtered =
-                        if (effectiveFilter == "全部") items
-                        else items.filter { it.jobType == effectiveFilter }
+                    val filtered = items
                     Text(
-                        "共 ${filtered.size} 条 · 成功 ${filtered.count { isJobSuccess(it.status) }} · 失败 ${filtered.count { isJobFailure(it.status) }}",
+                        "本页 ${filtered.size} 条 · 成功 ${filtered.count { isJobSuccess(it.status) }} · 失败 ${filtered.count { isJobFailure(it.status) }}",
                         style =
                             MaterialTheme.typography.labelSmall.copy(
                                 fontFamily = HomeMonoFont
@@ -760,6 +772,7 @@ private fun JobHistoryTab(ws: Workspace, version: Any?, onRefresh: () -> Unit) {
                 }
             }
         }
+        pager.Controls(load)
     }
 }
 
@@ -880,12 +893,16 @@ private fun JobHistoryCard(item: JobHistoryItem, expanded: Boolean, onToggle: ()
 private fun JobLogsTab(ws: Workspace, version: Any?, onRefresh: () -> Unit) {
     val tokens = LocalHomeTokens.current
     val repo = ws.repo
-    val load =
-        rememberHubRemote("job-logs", version) {
-            parseJobLogs(repo.read("jobs/logs?limit=100"))
-        }
     var keyword by remember { mutableStateOf("") }
     var typeFilter by remember { mutableStateOf("全部") }
+    val pager = rememberHubPager(typeFilter, 100)
+    val path = jobPagePath(pager, "logs", typeFilter)
+    val load = rememberHubRemote(path, version) {
+        pager.parse(repo.read(path), ::parseJobLogs)
+    }
+    JobTypeFilter(ws, version, typeFilter, (load as? HubRemote.Ok)?.value.orEmpty().map { it.jobType }) {
+        typeFilter = it
+    }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
             Modifier.fillMaxWidth(),
@@ -929,24 +946,7 @@ private fun JobLogsTab(ws: Workspace, version: Any?, onRefresh: () -> Unit) {
             }
             is HubRemote.Ok -> {
                 val logs = load.value
-                val types =
-                    listOf("全部") +
-                        logs.map { it.jobType }.filter { it.isNotBlank() }.distinct().sorted()
-                val effectiveType = if (typeFilter in types) typeFilter else "全部"
-                if (types.size > 1)
-                    HomeSectionTabs(
-                        items = types,
-                        selected = effectiveType,
-                        label = { if (it == "全部") it else automationJobLabel(it) },
-                        onSelect = { typeFilter = it },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                val filtered =
-                    filterJobLogs(
-                        if (effectiveType == "全部") logs
-                        else logs.filter { it.jobType == effectiveType },
-                        keyword,
-                    )
+                val filtered = filterJobLogs(logs, keyword)
                 // 日志容器固定使用深色终端配色，保证等宽日志在双主题下可读。
                 val logBg = HomeTokens.CyberDark.bgInput
                 val logBorder = HomeTokens.CyberDark.border
@@ -960,8 +960,8 @@ private fun JobLogsTab(ws: Workspace, version: Any?, onRefresh: () -> Unit) {
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        if (keyword.isBlank()) "共 ${filtered.size} 条日志"
-                        else "匹配 ${filtered.size} / ${logs.size} 条日志",
+                        if (keyword.isBlank()) "本页 ${filtered.size} 条日志"
+                        else "本页匹配 ${filtered.size} / ${logs.size} 条日志",
                         style =
                             MaterialTheme.typography.labelSmall.copy(
                                 fontFamily = HomeMonoFont
@@ -1030,5 +1030,6 @@ private fun JobLogsTab(ws: Workspace, version: Any?, onRefresh: () -> Unit) {
                 }
             }
         }
+        pager.Controls(load)
     }
 }

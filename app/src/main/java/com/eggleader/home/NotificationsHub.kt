@@ -660,11 +660,23 @@ private fun NotificationHistoryTab(
     val tokens = LocalHomeTokens.current
     val repo = ws.repo
     val scope = rememberCoroutineScope()
-    val load =
-        rememberHubRemote("notification-history", version) {
-            parseNotificationHistory(repo.read("notifications/history"))
-        }
     var filter by remember { mutableStateOf("全部") }
+    val pager = rememberHubPager(filter, 40)
+    val path = pager.path("notifications/history") + when (filter) {
+        "成功" -> "&outcome=success"
+        "失败" -> "&outcome=failure"
+        else -> ""
+    }
+    val load = rememberHubRemote(path, version) {
+        pager.parse(repo.read(path), ::parseNotificationHistory)
+    }
+    HomeSectionTabs(
+        items = NotificationHistoryFilters,
+        selected = filter,
+        label = { it },
+        onSelect = { filter = it },
+        modifier = Modifier.fillMaxWidth(),
+    )
     var expanded by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var retryingId by remember { mutableStateOf<Long?>(null) }
     val account = repo.account
@@ -724,13 +736,6 @@ private fun NotificationHistoryTab(
                     Detail("系统发送通知后会在此保留历史记录。")
                 }
             } else {
-                HomeSectionTabs(
-                    items = NotificationHistoryFilters,
-                    selected = filter,
-                    label = { it },
-                    onSelect = { filter = it },
-                    modifier = Modifier.fillMaxWidth(),
-                )
                 val filtered =
                     when (filter) {
                         "成功" -> items.filter { notificationHistorySucceeded(it.status) }
@@ -740,7 +745,7 @@ private fun NotificationHistoryTab(
                 val successCount = items.count { notificationHistorySucceeded(it.status) }
                 val failureCount = items.count { notificationHistoryFailed(it.status) }
                 Text(
-                    "共 ${items.size} 条 · 成功 $successCount · 失败 $failureCount",
+                    "本页 ${items.size} 条 · 成功 $successCount · 失败 $failureCount",
                     style =
                         MaterialTheme.typography.labelSmall.copy(fontFamily = HomeMonoFont),
                     color = tokens.textTertiary,
@@ -884,6 +889,7 @@ private fun NotificationHistoryTab(
             }
         }
     }
+    pager.Controls(load)
 }
 
 /** 通知规则页签：默认接收机器人摘要 + 五大可折叠规则板块 + 轻量写回与 409 刷新。 */

@@ -66,6 +66,8 @@ import java.time.OffsetDateTime
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -124,6 +126,13 @@ internal fun buildSimpleMediaLibraryPath(filter: MediaLibraryFilter): String {
     }
 }
 
+internal const val LIBRARY_PAGE_SIZE = 20
+
+internal fun libraryPagePath(filter: MediaLibraryFilter, page: Int): String {
+    require(page >= 1)
+    return buildSimpleMediaLibraryPath(filter) + "&page=$page&limit=$LIBRARY_PAGE_SIZE"
+}
+
 /** 按前端筛选 key 查找筛选定义，未知 key 回退全部。 */
 internal fun mediaLibraryFilterByKey(key: String): MediaLibraryFilter =
     mediaLibraryFilters.firstOrNull { it.key == key } ?: mediaLibraryFilters.first()
@@ -151,7 +160,11 @@ internal data class MediaLibrarySnapshot(
     val items: List<MediaLibraryItem>,
     val lastSyncedAt: Long,
     val counts: Map<String, Int>,
-)
+    val total: Int? = null,
+) {
+    fun hasMore(page: Int) = total?.let { page.toLong() * LIBRARY_PAGE_SIZE < it }
+        ?: (items.size == LIBRARY_PAGE_SIZE)
+}
 
 /** 入库卡点信息：兼容字符串或对象形式的 blocker。 */
 internal data class MediaBlocker(
@@ -723,10 +736,10 @@ internal fun parseMediaLibrarySnapshot(raw: JSONObject): MediaLibrarySnapshot {
             )
         )
     val counts = parseCounts(source.opt("counts") ?: source.opt("summary"))
-    return MediaLibrarySnapshot(items, lastSynced, counts)
+    return MediaLibrarySnapshot(items, lastSynced, counts, source.optInt("total", -1).takeIf { it >= 0 })
 }
 
-/** 解析同步接口响应中的最新同步时间，缺省返回 0 由调用方回退当前时间。 */
+/** 解析服务端确认的同步时间，未知时返回 0。 */
 internal fun parseMediaSyncTime(raw: JSONObject): Long {
     val direct =
         parseMediaTimestamp(
@@ -1851,26 +1864,37 @@ internal fun MediaLibrarySimple(c: Cinema, refresh: Long) {
     val tokens = LocalHomeTokens.current
     val scope = rememberCoroutineScope()
     var filter by remember { mutableStateOf("all") }
-    var snapshot by remember { mutableStateOf<MediaLibrarySnapshot?>(null) }
+    var page by remember(filter) { mutableIntStateOf(1) }
+    var snapshot by remember(filter, page) { mutableStateOf<MediaLibrarySnapshot?>(null) }
+    var lastSynced by remember { mutableStateOf(0L) }
+    var preserveTime by remember { mutableStateOf(false) }
+    var checkOnly by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf("") }
     var syncing by remember { mutableStateOf(false) }
     var reload by remember { mutableIntStateOf(0) }
     var message by remember { mutableStateOf("") }
 
-    LaunchedEffect(filter, refresh, reload) {
+    LaunchedEffect(filter, page, refresh, reload) {
         loading = true
         error = ""
         try {
             val activeFilter = mediaLibraryFilterByKey(filter)
-            val response = c.app.read(buildSimpleMediaLibraryPath(activeFilter))
-            snapshot = parseMediaLibrarySnapshot(response)
+            val response = c.app.read(libraryPagePath(activeFilter, page))
+            ensureActive()
+            val result = parseMediaLibrarySnapshot(response)
+            if (page > 1 && result.items.isEmpty()) {
+                page = ((result.total ?: 0) + LIBRARY_PAGE_SIZE - 1).div(LIBRARY_PAGE_SIZE).coerceIn(1, page - 1)
+                return@LaunchedEffect
+            }
+            snapshot = result
+            if (!preserveTime && result.lastSyncedAt > 0) lastSynced = result.lastSyncedAt
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            error = e.friendly()
+            if (isActive) error = e.friendly()
         } finally {
-            loading = false
+            if (isActive) loading = false
         }
     }
 
@@ -1880,19 +1904,17 @@ internal fun MediaLibrarySimple(c: Cinema, refresh: Long) {
         message = ""
         scope.launch {
             try {
-                val response = c.app.write("media-library/sync", JSONObject(), "POST")
-                val syncedAt = parseMediaSyncTime(response)
-                snapshot =
-                    (snapshot ?: MediaLibrarySnapshot(emptyList(), 0L, emptyMap())).copy(
-                        lastSyncedAt =
-                            if (syncedAt > 0) syncedAt else System.currentTimeMillis()
-                    )
-                val feedback =
-                    (if (response.has("message")) response.optString("message") else "")
-                        .trim()
-                        .ifBlank { "媒体库同步完成" }
-                message = feedback
-                c.notice(feedback)
+                val outcome = synchronizeLibrary(
+                    read = { c.app.read("media-library/sync/status") },
+                    submit = { c.app.write("media-library/sync", JSONObject(), "POST") },
+                    report = { message = it },
+                    checkOnly = checkOnly,
+                )
+                ensureActive()
+                checkOnly = outcome.uncertain
+                preserveTime = !outcome.complete
+                message = outcome.text
+                c.notice(message)
                 reload++
             } catch (e: CancellationException) {
                 throw e
@@ -1919,7 +1941,7 @@ internal fun MediaLibrarySimple(c: Cinema, refresh: Long) {
                     fontWeight = FontWeight.Bold,
                     color = tokens.textPrimary,
                 )
-                val last = snapshot?.lastSyncedAt ?: 0L
+                val last = lastSynced
                 Text(
                     if (last > 0) "上次同步 ${stamp(last)}" else "尚未同步",
                     style =
@@ -1957,7 +1979,7 @@ internal fun MediaLibrarySimple(c: Cinema, refresh: Long) {
                 }
                 Spacer(Modifier.width(4.dp))
                 Text(
-                    if (syncing) "同步中…" else "同步",
+                    if (syncing) "同步中…" else if (checkOnly) "核对状态" else "同步",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
                 )
@@ -2006,7 +2028,7 @@ internal fun MediaLibrarySimple(c: Cinema, refresh: Long) {
                     }
                 }
             }
-            snapshot == null && loading -> {
+            snapshot == null -> {
                 HomeCard {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -2027,8 +2049,8 @@ internal fun MediaLibrarySimple(c: Cinema, refresh: Long) {
             }
             else -> {
                 if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-                val items =
-                    filterMediaLibraryItems(snapshot?.items.orEmpty(), filter)
+                val listing = snapshot ?: return@Column
+                val items = if (listing.total != null) listing.items else filterMediaLibraryItems(listing.items, filter)
                 if (items.isEmpty()) {
                     HomeCard(accentBarColor = tokens.border) {
                         Text(
@@ -2083,6 +2105,9 @@ internal fun MediaLibrarySimple(c: Cinema, refresh: Long) {
                             }
                         }
                     }
+                }
+                Pager(page, listing.hasMore(page)) { next ->
+                    if (!loading) page = next
                 }
             }
         }

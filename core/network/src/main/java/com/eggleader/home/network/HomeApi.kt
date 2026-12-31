@@ -137,7 +137,7 @@ class HomeApi(val transport: Transport, private val authorize: suspend () -> Str
 
     /** 媒体库极简接口读取：绕过旧白名单限制，同时把顶层数组统一包装为 items。 */
     suspend fun mediaLibraryRead(path: String): JSONObject {
-        val safe = simplePath(path)
+        val safe = if (path == "media-library/sync/status") path else simplePath(path)
         val value = transport.read(safe, authorize())
         return when (value) {
             is JSONObject -> value
@@ -358,32 +358,7 @@ class HomeApi(val transport: Transport, private val authorize: suspend () -> Str
         )
     }
 
-    suspend fun sites(offset: Int): Batch<Row> {
-        val page = get("sites?skip=$offset&limit=30")
-        val rows =
-            page.rows().map {
-                val site = it.getJSONObject("site")
-                val snap = it.optJSONObject("latest_snapshot")
-                val note =
-                    when {
-                        !site.optBoolean("is_active") -> "已停用"
-                        snap == null -> "暂无快照"
-                        snap.str("error_message").isNotBlank() -> "采集异常"
-                        else -> "最近快照"
-                    }
-                Row(
-                    site.getLong("id"),
-                    site.getString("name"),
-                    note,
-                    snap
-                        ?.let { s ->
-                            "分享率 ${s.str("ratio","—")} · 做种 ${s.str("seeding_count","—")} · ${stamp(s.millis("collected_at"))}"
-                        }
-                        .orEmpty(),
-                )
-            }
-        return Batch(rows, offset + rows.size < page.getInt("total"))
-    }
+    suspend fun sites(offset: Int) = get("sites?skip=$offset&limit=30")
 
     suspend fun inbox(after: Long) = messages("after=$after")
 
@@ -451,7 +426,11 @@ class HomeApi(val transport: Transport, private val authorize: suspend () -> Str
         )
     }
 
-    suspend fun members() = get("users/?limit=200").rows().map { it.memberInfo() }
+    suspend fun members(offset: Int): Batch<Link> {
+        val page = get("users/?skip=$offset&limit=40")
+        val people = page.rows().map { it.memberInfo() }
+        return Batch(people, people.isNotEmpty() && offset + people.size < page.getInt("total"))
+    }
 
     suspend fun member(id: Long) = get("users/$id").memberInfo()
 

@@ -287,7 +287,7 @@ internal fun parseJsonStringList(value: Any?): List<String> =
     }
 
 /** 站点管理列表模型：对应后端 TrackerSiteOverviewRead。 */
-internal data class TrackerSite(
+data class TrackerSite(
     val id: Long,
     val name: String,
     val domain: String,
@@ -580,14 +580,14 @@ fun SitesHub(ws: Workspace, feed: Feed, enabled: Boolean) {
     val tokens = LocalHomeTokens.current
     val repo = ws.repo
     var tab by remember { mutableStateOf("数据总览") }
-    var tick by remember { mutableIntStateOf(0) }
-    val feedVersion = Triple(feed.busy, feed.error, feed.rows.size + feed.entries.size)
-    val version = feedVersion to tick
-    val sitesLoad =
-        rememberHubRemote("sites", version) {
-            parseTrackerSites(repo.read("sites?skip=0&limit=100"))
-        }
-    val sites = (sitesLoad as? HubRemote.Ok)?.value.orEmpty()
+    val version = feed.siteRevision
+    val sites = feed.sites
+    val sitesLoad: HubRemote<List<TrackerSite>> = when {
+        sites.isNotEmpty() -> HubRemote.Ok(sites)
+        feed.busy -> HubRemote.Loading
+        feed.error.isNotEmpty() -> HubRemote.Error(feed.error)
+        else -> HubRemote.Ok(emptyList())
+    }
     var selectedSite by remember { mutableStateOf<TrackerSite?>(null) }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         HomePageHeader(
@@ -595,7 +595,7 @@ fun SitesHub(ws: Workspace, feed: Feed, enabled: Boolean) {
             title = "我的站点",
             modifier = Modifier.fillMaxWidth(),
             rightContent = {
-                IconButton({ tick++ }) {
+                IconButton({ ws.load() }) {
                     Icon(Icons.Rounded.Refresh, "刷新我的站点", tint = tokens.accent)
                 }
             },
@@ -620,14 +620,14 @@ fun SitesHub(ws: Workspace, feed: Feed, enabled: Boolean) {
             )
             when (tab) {
                 "数据总览" ->
-                    SitesOverviewTab(ws, sites, sitesLoad, version, onRefresh = { tick++ })
+                    SitesOverviewTab(ws, sites, sitesLoad, version, onRefresh = { ws.load() })
                 "站点管理" ->
                     SitesManageTab(
                         ws = ws,
                         sites = sites,
                         sitesLoad = sitesLoad,
                         version = version,
-                        onRefresh = { tick++ },
+                        onRefresh = { ws.load() },
                         onOpenSite = { selectedSite = it },
                     )
                 else ->
@@ -636,8 +636,11 @@ fun SitesHub(ws: Workspace, feed: Feed, enabled: Boolean) {
                         sites = sites,
                         sitesLoad = sitesLoad,
                         version = version,
-                        onRefresh = { tick++ },
+                        onRefresh = { ws.load() },
                     )
+            }
+            if (feed.more && !feed.busy && tab == "站点管理") {
+                OutlinedButton({ ws.load(more = true) }, Modifier.fillMaxWidth()) { Text("加载更多站点") }
             }
         }
     }
@@ -648,7 +651,7 @@ fun SitesHub(ws: Workspace, feed: Feed, enabled: Boolean) {
             site = current,
             enabled = enabled,
             onDismiss = { selectedSite = null },
-            onRefresh = { tick++ },
+            onRefresh = { ws.load() },
         )
     }
 }
@@ -703,10 +706,11 @@ private fun SitesOverviewTab(
                         }
                         is HubRemote.Ok -> {
                             val summary = summarizeSites(sites)
+                            Detail("统计接口不可用，仅汇总已加载的 ${sites.size} 个站点。")
                             HubMetricGrid(
                                 listOf(
                                     HubMetric(
-                                        "全站总上传",
+                                        "已加载站点上传",
                                         humanBytes(summary.totalUploadBytes),
                                         "由站点列表汇总",
                                         tokens.accent,
@@ -891,7 +895,7 @@ private fun SitesManageTab(
                     val healthKinds =
                         sites.map { siteHealthState(it, analyticsBySite[it.id]?.health.orEmpty()).second }
                     Text(
-                        "共 ${sites.size} 个站点 · 正常 ${healthKinds.count { it == "ok" }} · 需关注 ${healthKinds.count { it == "warning" }} · 异常 ${healthKinds.count { it == "danger" }}",
+                        "已加载 ${sites.size} 个站点 · 正常 ${healthKinds.count { it == "ok" }} · 需关注 ${healthKinds.count { it == "warning" }} · 异常 ${healthKinds.count { it == "danger" }}",
                         style =
                             MaterialTheme.typography.labelSmall.copy(
                                 fontFamily = HomeMonoFont
@@ -1089,9 +1093,10 @@ private fun SiteDetailDialog(
             site.domain.contains("m-team", ignoreCase = true)
     val health = siteHealthState(site)
     val tone = stateColor(health.second, tokens)
+    val snapshots = rememberHubPager(site.id, 90)
     val snapshotsLoad =
-        rememberHubRemote("snapshots-${site.id}", tick) {
-            parseSiteSnapshots(ws.repo.read("sites/${site.id}/snapshots"))
+        rememberHubRemote("snapshots-${site.id}" to snapshots.page, tick) {
+            snapshots.parse(ws.repo.read(snapshots.path("sites/${site.id}/snapshots")), ::parseSiteSnapshots)
         }
     fun runAction(action: String, label: String) {
         if (!enabled || !canControl || busyAction.isNotBlank()) return
@@ -1225,6 +1230,7 @@ private fun SiteDetailDialog(
                         }
                     }
                 }
+                snapshots.Controls(snapshotsLoad)
                 HorizontalDivider(color = tokens.borderLight)
                 Text(
                     "快捷操作",
@@ -1319,9 +1325,10 @@ private fun SiteDetailDialog(
 @Composable
 private fun MTeamMessagesSection(ws: Workspace, siteId: Long, tick: Int) {
     val tokens = LocalHomeTokens.current
+    val pager = rememberHubPager(siteId, 50)
     val load =
-        rememberHubRemote("messages-$siteId", tick) {
-            parseSiteMessages(ws.repo.read("sites/$siteId/messages"))
+        rememberHubRemote("messages-$siteId" to pager.page, tick) {
+            pager.parse(ws.repo.read(pager.path("sites/$siteId/messages")), ::parseSiteMessages)
         }
     when (load) {
         HubRemote.Loading -> {
@@ -1385,15 +1392,17 @@ private fun MTeamMessagesSection(ws: Workspace, siteId: Long, tick: Int) {
             }
         }
     }
+    pager.Controls(load)
 }
 
 /** M-Team 做种/资源只读子区，展示大小、做种/下载数与促销倍率标签。 */
 @Composable
 private fun MTeamResourcesSection(ws: Workspace, siteId: Long, tick: Int) {
     val tokens = LocalHomeTokens.current
+    val pager = rememberHubPager(siteId)
     val load =
-        rememberHubRemote("resources-$siteId", tick) {
-            parseSiteResources(ws.repo.read("sites/$siteId/resources"))
+        rememberHubRemote("resources-$siteId" to pager.page, tick) {
+            pager.parse(ws.repo.read(pager.path("sites/$siteId/resources", true)), ::parseSiteResources)
         }
     when (load) {
         HubRemote.Loading -> {
@@ -1453,6 +1462,7 @@ private fun MTeamResourcesSection(ws: Workspace, siteId: Long, tick: Int) {
             }
         }
     }
+    pager.Controls(load)
 }
 
 /** 执行记录页签：站点名映射、动作类型、状态徽标、耗时与可展开消息。 */
@@ -1465,12 +1475,25 @@ private fun SitesRunsTab(
     onRefresh: () -> Unit,
 ) {
     val tokens = LocalHomeTokens.current
-    val load =
-        rememberHubRemote("sites-runs", version) {
-            parseSiteRuns(ws.repo.read("sites/runs?limit=100"))
-        }
-    val siteNames = sites.associate { it.id to it.name }
+    val names = rememberHubRemote("site-options", version) {
+        jsonRows(ws.repo.read("sites/options")).associate { it.getLong("id") to it.getString("name") }
+    }
+    val siteNames = (names as? HubRemote.Ok)?.value ?: sites.associate { it.id to it.name }
+    var site by remember { mutableLongStateOf(0) }
+    var state by remember { mutableStateOf("") }
+    val pager = rememberHubPager(site to state, 50)
+    val load = rememberHubRemote(Triple(site, state, pager.page), version) {
+        val route = pager.path("sites/runs") + (if (site > 0) "&site_id=$site" else "") +
+            (if (state.isNotBlank()) "&status=$state" else "")
+        pager.parse(ws.repo.read(route), ::parseSiteRuns)
+    }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        HomeSectionTabs(items = listOf(0L) + siteNames.keys, selected = site,
+            label = { siteNames[it] ?: "全部站点" }, onSelect = { site = it }, modifier = Modifier.fillMaxWidth())
+        val filters = mapOf("" to "全部状态", "success" to "成功", "failed" to "失败",
+            "running" to "执行中", "already_done" to "已执行", "unsupported" to "不支持")
+        HomeSectionTabs(items = filters.keys.toList(), selected = state,
+            label = { filters.getValue(it) }, onSelect = { state = it }, modifier = Modifier.fillMaxWidth())
         when (load) {
             HubRemote.Loading -> {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -1511,6 +1534,7 @@ private fun SitesRunsTab(
                 }
             }
         }
+        pager.Controls(load)
     }
 }
 

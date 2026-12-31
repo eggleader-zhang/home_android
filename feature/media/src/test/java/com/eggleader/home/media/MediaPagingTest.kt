@@ -1,0 +1,52 @@
+package com.eggleader.home.media
+
+import java.io.IOException
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class MediaPagingTest {
+    @Test
+    fun libraryKeepsServerTotalsAcrossPages() {
+        val filter = mediaLibraryFilterByKey("episodes_missing")
+        assertEquals("media-library/simple?status=all&issue=episodes_missing&page=2&limit=20",
+            libraryPagePath(filter, 2))
+        val page = parseMediaLibrarySnapshot(JSONObject("""{"items":[],"total":21}"""))
+        assertTrue(page.hasMore(1))
+        assertFalse(page.hasMore(2))
+        assertFalse(page.copy(total = 20).hasMore(1))
+    }
+
+    @Test
+    fun failedOrPartialDoesNotAdvanceClock() {
+        val partial = JSONObject("""{"complete":false}""")
+        val good = JSONObject("""{"complete":true}""")
+        assertFalse(librarySyncResult(partial, JSONObject("""{"status":"SUCCESS"}""")).complete)
+        for (state in listOf("FAILED", "INTERRUPTED", "STOPPING")) {
+            val status = JSONObject().put("status", state).put("error_message", "/private/file")
+            val result = librarySyncResult(good, status)
+            assertFalse(result.complete)
+            assertFalse(result.text.contains("private"))
+            assertEquals(state == "STOPPING", result.running)
+        }
+        assertTrue(librarySyncResult(good, null).complete)
+        assertFalse(librarySyncResult(null, JSONObject("""{"status":"SUCCESS"}""")).complete)
+    }
+
+    @Test
+    fun timeoutRechecksReadOnlyAndDoesNotReuseOldSuccess() = runBlocking {
+        var writes = 0
+        var reads = 0
+        suspend fun status(): JSONObject {
+            reads++
+            return JSONObject("""{"status":"SUCCESS","started_at":"old"}""")
+        }
+        val result = synchronizeLibrary(::status, { writes++; throw IOException() }, {}, false)
+        assertTrue(result.uncertain)
+        assertEquals(1, writes)
+        assertEquals(2, reads)
+        synchronizeLibrary(::status, { error("must not submit") }, {}, true)
+        assertEquals(3, reads)
+    }
+}

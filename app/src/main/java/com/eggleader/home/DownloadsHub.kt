@@ -39,14 +39,18 @@ internal fun <T> rememberHubRemote(
     block: suspend () -> T,
 ): HubRemote<T> {
     val state =
-        produceState<HubRemote<T>>(initialValue = HubRemote.Loading, key, version) {
+        androidx.compose.runtime.key(key, version) {
+            produceState<HubRemote<T>>(initialValue = HubRemote.Loading, key, version) {
             value = HubRemote.Loading
             try {
-                value = HubRemote.Ok(block())
+                val loaded = block()
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                value = HubRemote.Ok(loaded)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 value = HubRemote.Error(e.friendly(), (e as? Fault)?.status ?: 0)
+            }
             }
         }
     return state.value
@@ -742,7 +746,8 @@ internal data class BrushCandidate(
 internal fun parseBrushCandidates(data: JSONObject): List<BrushCandidate> {
     val rows = jsonRows(data, "items", "candidates", "results", "list")
     return rows.mapIndexed { index, outer ->
-        val row = outer.optJSONObject("candidate") ?: outer.optJSONObject("resource") ?: outer
+        val row = outer.optJSONObject("candidate") ?: outer.optJSONObject("resource")
+            ?: outer.optJSONObject("observation") ?: outer
         BrushCandidate(
             id =
                 outer.anyString("id", "candidate_id", "hash").ifBlank {
@@ -754,10 +759,14 @@ internal fun parseBrushCandidates(data: JSONObject): List<BrushCandidate> {
             size = row.anyLong("size", "size_bytes", "total_size")?.coerceAtLeast(0L) ?: 0L,
             seeders = row.anyLong("seeders", "seeding", "seed_count")?.toInt(),
             leechers = row.anyLong("leechers", "downloading", "leech_count")?.toInt(),
-            status = row.anyString("status", "state"),
-            reason = row.anyString("reason", "message", "reject_reason"),
-            policyId = row.anyLong("policy_id", "policy"),
-            createdAt = row.anyTime("created_at", "created", "at", "time"),
+            status = row.anyString("status", "state").ifBlank {
+                if (!outer.has("eligible")) "" else if (outer.optBoolean("eligible")) "eligible" else "rejected"
+            },
+            reason = row.anyString("reason", "message", "reject_reason").ifBlank {
+                parseJsonStringList(outer.opt("reasons")).joinToString("、")
+            },
+            policyId = outer.anyLong("policy_id") ?: data.anyLong("policy_id") ?: row.anyLong("policy_id", "policy"),
+            createdAt = outer.anyTime("observed_at").takeIf { it > 0 } ?: row.anyTime("created_at", "created", "at", "time"),
         )
     }
 }
@@ -1848,9 +1857,10 @@ private fun BrushTasksSection(
     onRefresh: () -> Unit,
 ) {
     val tokens = LocalHomeTokens.current
+    val pager = rememberHubPager(ws.repo)
     val load =
-        rememberHubRemote("brush-tasks", version) {
-            parseBrushTasks(ws.repo.read("brush/tasks"))
+        rememberHubRemote("brush-tasks" to pager.page, version) {
+            pager.parse(ws.repo.read(pager.path("brush/tasks", true)), ::parseBrushTasks)
         }
     when (load) {
         HubRemote.Loading -> {
@@ -2133,6 +2143,7 @@ private fun BrushTasksSection(
             }
         }
     }
+    pager.Controls(load)
 }
 
 /** 刷流候选与扫描记录：并排展示候选种子列表与最近扫描执行情况。 */
@@ -2143,14 +2154,28 @@ private fun BrushCandidatesSection(
     onRefresh: () -> Unit,
 ) {
     val tokens = LocalHomeTokens.current
-    val candidatesLoad =
-        rememberHubRemote("brush-candidates", version) {
-            parseBrushCandidates(ws.repo.read("brush/candidates"))
+    val canView = ws.repo.can("SITE_READ")
+    val policiesLoad = rememberHubRemote("candidate-policies", version) {
+        if (canView) parseBrushOverview(ws.repo.read("brush/overview")).policies
+        else emptyList()
+    }
+    val policies = (policiesLoad as? HubRemote.Ok)?.value.orEmpty().filter { it.id > 0 }
+    var selected by remember { mutableLongStateOf(0L) }
+    val policy = policies.firstOrNull { it.id == selected } ?: policies.firstOrNull()
+    val candidates = rememberHubPager(policy?.id)
+    val candidatesLoad: HubRemote<HubPage<BrushCandidate>> = when {
+        policiesLoad is HubRemote.Error -> policiesLoad
+        policiesLoad == HubRemote.Loading -> HubRemote.Loading
+        policy == null -> HubRemote.Ok(HubPage(emptyList(), false, 0L))
+        else -> rememberHubRemote(policy.id to candidates.page, version) {
+            val path = candidates.path("brush/candidates?policy_id=${policy.id}", true)
+            candidates.parse(ws.repo.read(path), ::parseBrushCandidates)
         }
-    val runsLoad =
-        rememberHubRemote("brush-runs", version) {
-            parseBrushRuns(ws.repo.read("brush/runs"))
-        }
+    }
+    val runs = rememberHubPager(ws.repo)
+    val runsLoad = rememberHubRemote("brush-runs" to runs.page, version) {
+        runs.parse(ws.repo.read(runs.path("brush/runs", true)), ::parseBrushRuns)
+    }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
             "候选种子",
@@ -2158,6 +2183,9 @@ private fun BrushCandidatesSection(
             fontWeight = FontWeight.Bold,
             color = tokens.textPrimary,
         )
+        if (policy != null)
+            HomeSectionTabs(items = policies, selected = policy, label = { it.name },
+                onSelect = { selected = it.id }, modifier = Modifier.fillMaxWidth())
         when (candidatesLoad) {
             HubRemote.Loading -> {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -2176,7 +2204,11 @@ private fun BrushCandidatesSection(
                 val candidates = candidatesLoad.value
                 if (candidates.isEmpty()) {
                     HomeCard(accentBarColor = tokens.border) {
-                        Detail("暂无候选种子")
+                        Detail(when {
+                            !canView -> "当前账号无权查看候选种子"
+                            policy == null -> "暂无可用的刷流策略"
+                            else -> "暂无候选种子"
+                        })
                     }
                 } else {
                     candidates.forEach { candidate ->
@@ -2246,6 +2278,7 @@ private fun BrushCandidatesSection(
                 }
             }
         }
+        candidates.Controls(candidatesLoad)
         Text(
             "最近扫描记录",
             style = MaterialTheme.typography.titleMedium,
@@ -2334,6 +2367,7 @@ private fun BrushCandidatesSection(
                 }
             }
         }
+        runs.Controls(runsLoad)
     }
 }
 

@@ -285,7 +285,7 @@ fun Shell(ws: Workspace, mode: String, design: String, logout: () -> Unit) {
                                 }
                                 if (page != Page.Home && feed.busy)
                                     item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-                                if (feed.more && !feed.busy)
+                                if (feed.more && !feed.busy && page != Page.Sites)
                                     item {
                                         OutlinedButton(
                                             { ws.load(more = true) },

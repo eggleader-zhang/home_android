@@ -45,6 +45,7 @@ internal constructor(
             "brush/runs",
             "sites",
             "sites/analytics",
+            "sites/options",
             "sites/runs",
             // 下载器列表兼容有无尾斜杠两种写法。
             "qbittorrent",
