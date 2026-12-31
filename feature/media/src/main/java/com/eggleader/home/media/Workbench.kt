@@ -347,10 +347,16 @@ internal fun Workbench(c: Cinema, refresh: Long) {
     var scanError by remember { mutableStateOf("") }
     var pending by remember { mutableStateOf<WorkbenchItem?>(null) }
 
-    LaunchedEffect(refresh, reload) {
-        if (items == null) error = ""
+    var page by remember(refresh, reload) { mutableIntStateOf(1) }
+    var more by remember(refresh, reload) { mutableStateOf(false) }
+    LaunchedEffect(refresh, reload, page) {
+        items = null
+        error = ""
+        more = false
         try {
-            val data = c.app.read("media-workbench/items?bucket=all")
+            val data = c.app.read("media-workbench/items?bucket=all&limit=20&skip=${(page - 1) * 20}")
+            ensureActive()
+            more = data.optBoolean("more")
             items = workbenchRows(data).map { parseWorkbenchItem(it) }
             degraded = false
             error = ""
@@ -733,5 +739,6 @@ internal fun Workbench(c: Cinema, refresh: Long) {
                 }
             }
         }
+        if (current != null) Pager(page, more) { page = it }
     }
 }

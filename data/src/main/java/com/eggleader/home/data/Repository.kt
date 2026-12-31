@@ -177,10 +177,6 @@ internal constructor(
 
     suspend fun downloads(offset: Int) = api.downloads(offset)
 
-    suspend fun downloaders() = api.downloaders()
-
-    suspend fun torrents(server: Long) = api.torrents(server)
-
     suspend fun sites(offset: Int) = api.sites(offset)
 
     suspend fun members(offset: Int) = api.members(offset)
@@ -293,7 +289,7 @@ internal constructor(
     suspend fun control(item: Torrent): Change<Unit> {
         val action = Pending("torrent", item.server, item.hash, !item.paused)
         return operations.perform(action) {
-            val latest = api.torrents(item.server).firstOrNull { it.hash == item.hash }
+            val latest = api.torrent(item.server, item.hash)
             if (latest == null || latest.paused != item.paused || latest.protected)
                 throw Fault(409, "下载状态已变化，请刷新")
             api.controlTorrent(latest, !item.paused, action.requestKey)
@@ -379,8 +375,7 @@ internal constructor(
                     "${it.title} · 当前" + (if (it.enabled) "追踪中" else "已暂停") + it.scopeText()
                 }
             "torrent" ->
-                api.torrents(p.id)
-                    .firstOrNull { it.hash == p.hash }
+                api.torrent(p.id, p.hash)
                     ?.let {
                         "${it.name} · 当前${friendlyState(it.status)}"
                     } ?: "此下载任务已不在列表"

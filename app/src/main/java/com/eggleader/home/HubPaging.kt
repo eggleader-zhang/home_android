@@ -41,14 +41,18 @@ internal class HubPager(val size: Int) {
 
     @Composable
     fun Controls(state: HubRemote<HubPage<*>>) {
-        val data = (state as? HubRemote.Ok)?.value
+        Controls((state as? HubRemote.Ok)?.value, state == HubRemote.Loading)
+    }
+
+    @Composable
+    fun Controls(data: HubPage<*>?, loading: Boolean) {
         val more = data?.more == true
         if (page <= 1 && !more) return
         val shown = page
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween) {
             TextButton({ if (page == shown && shown > 1) page-- },
-                enabled = page > 1 && state != HubRemote.Loading) { Text("上一页") }
+                enabled = page > 1 && !loading) { Text("上一页") }
             Detail("第 $shown 页" + (data?.total?.let { " · 共 $it 条" } ?: ""))
             TextButton({ if (page == shown && more) page++ }, enabled = more) { Text("下一页") }
         }

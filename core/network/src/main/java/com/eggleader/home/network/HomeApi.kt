@@ -323,21 +323,19 @@ class HomeApi(val transport: Transport, private val authorize: suspend () -> Str
         )
     }
 
-    suspend fun downloaders() =
-        get("qbittorrent/").rows().filter { it.optBoolean("is_active", true) }.map { it.entry() }
-
-    suspend fun torrents(server: Long) =
-        list("qbittorrent/$server/torrents").map {
-            Torrent(
-                server,
-                it.getString("hash"),
-                it.str("name"),
-                it.str("state"),
-                it.getDouble("progress").toFloat(),
-                rate(it.optLong("dlspeed", -1)),
-                it.str("purpose") != "media",
-            )
-        }
+    suspend fun torrent(server: Long, hash: String): Torrent? {
+        require(hash.matches(Regex("[0-9a-fA-F]{40}|[0-9a-fA-F]{64}")))
+        // 旧服务可能忽略 hash，仍然在客户端严格核对。
+        val row = list("qbittorrent/$server/torrents?hash=${hash.lowercase()}")
+            .firstOrNull { it.str("hash").equals(hash, ignoreCase = true) } ?: return null
+        val protected = row.str("purpose") != "media" ||
+            listOf("read_only", "is_protected", "protected").any { row.optBoolean(it) } ||
+            listOf("protection_reasons", "reasons").any { (row.optJSONArray(it)?.length() ?: 0) != 0 }
+        return Torrent(
+            server, hash.lowercase(), row.str("name"), row.getString("state"),
+            row.optDouble("progress", 0.0).toFloat(), rate(row.optLong("dlspeed", -1)), protected,
+        )
+    }
 
     suspend fun controlTorrent(row: Torrent, pause: Boolean, key: String = "") {
         require(!row.protected && row.hash.matches(Regex("[0-9a-fA-F]{40}|[0-9a-fA-F]{64}")))

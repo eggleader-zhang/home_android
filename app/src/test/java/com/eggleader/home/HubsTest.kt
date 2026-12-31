@@ -122,6 +122,29 @@ class HubsTest {
     }
 
     @Test
+    fun torrentPagingKeepsServerTotalsAndFiltersLegacyRowsBeforeSlicing() {
+        val all = JSONArray()
+        repeat(1001) { all.put(JSONObject().put("hash", "h$it").put("name", "Task $it")) }
+        val legacy = JSONObject().put("items", all)
+        val first = torrentPage(legacy, HubPager(30), "")
+        assertEquals(30, first.page.size)
+        assertTrue(first.page.more)
+        assertEquals(1001L, first.total)
+        val hit = torrentPage(legacy, HubPager(30), "task 1000")
+        assertEquals("h1000", hit.page.single().hash)
+        assertFalse(hit.page.more)
+        val paged = JSONObject("""{"items":[{"hash":"h"}],"more":true,"total":31,
+            "summary":{"total":1001,"active":75,"protected":120,"upspeed":51,"dlspeed":68}}""")
+        val result = torrentPage(paged, HubPager(30), "task")
+        assertEquals(1001L, result.total)
+        assertEquals(31L, result.page.total)
+        assertTrue(result.page.more)
+        assertEquals(120, result.protected)
+        assertEquals(75, result.active)
+        assertEquals(68L, result.downloadSpeed)
+    }
+
+    @Test
     fun parsesBrushOverviewTasksCandidatesAndRuns() {
         val overview =
             parseBrushOverview(

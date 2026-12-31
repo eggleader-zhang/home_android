@@ -489,6 +489,38 @@ internal fun parseTorrents(data: JSONObject): List<TorrentItem> {
     }
 }
 
+internal data class TorrentPage(
+    val page: HubPage<TorrentItem>,
+    val total: Long,
+    val active: Int,
+    val protected: Int,
+    val uploadSpeed: Long,
+    val downloadSpeed: Long,
+)
+
+internal fun torrentPage(data: JSONObject, pager: HubPager, search: String): TorrentPage {
+    val summary = data.optJSONObject("summary")
+    val rows = parseTorrents(data)
+    val page = if (data.has("more")) {
+        pager.parse(data) { rows }
+    } else {
+        // 旧版服务不分页，先全局检索再截取可见任务，不能无限追加同一份数组。
+        val matched = if (search.isEmpty()) rows else rows.filter { it.name.contains(search, true) }
+        val offset = (pager.page - 1) * pager.size
+        HubPage(matched.drop(offset).take(pager.size), offset + pager.size < matched.size, matched.size.toLong())
+    }
+    return TorrentPage(
+        page,
+        summary?.optLong("total") ?: rows.size.toLong(),
+        summary?.optInt("active") ?: rows.count {
+            !it.paused && (it.uploadSpeed > 0 || it.downloadSpeed > 0 || it.progress < 1f)
+        },
+        summary?.optInt("protected") ?: rows.count { it.protected },
+        summary?.optLong("upspeed") ?: rows.sumOf { it.uploadSpeed },
+        summary?.optLong("dlspeed") ?: rows.sumOf { it.downloadSpeed },
+    )
+}
+
 /** 刷流策略模型。 */
 internal data class BrushPolicy(
     val id: Long,
@@ -1045,7 +1077,7 @@ fun DownloadsHub(
     var selectedDownloaderId by remember { mutableLongStateOf(-1L) }
     val feedVersion =
         Triple(feed.busy, feed.error, feed.rows.size + feed.entries.size)
-    val version = feedVersion to tick
+    val version = (if (route.page == Page.Torrents) feed.torrentRevision else feedVersion) to tick
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         HomePageHeader(
@@ -1184,22 +1216,21 @@ private fun DownloaderTasksTab(
                     rememberHubRemote("transfer-${selected.id}", version) {
                         parseTransfer(ws.repo.read("qbittorrent/${selected.id}/transfer"))
                     }
+                var search by remember(selected.id) { mutableStateOf("") }
+                val query = search.trim()
+                val pager = rememberHubPager(selected.id to query)
                 val torrentsLoad =
-                    rememberHubRemote("torrents-${selected.id}", version) {
-                        parseTorrents(ws.repo.read("qbittorrent/${selected.id}/torrents"))
+                    rememberHubRemote(Triple(selected.id, query, pager.page), version) {
+                        if (query.isNotEmpty()) delay(300)
+                        val term = java.net.URLEncoder.encode(query, "UTF-8")
+                        val path = pager.path("qbittorrent/${selected.id}/torrents?search=$term")
+                        torrentPage(ws.repo.read(path), pager, query)
                     }
                 val transfer = (transferLoad as? HubRemote.Ok)?.value
-                val torrents = (torrentsLoad as? HubRemote.Ok)?.value.orEmpty()
-                val uploadSpeed = transfer?.uploadSpeed ?: torrents.sumOf { it.uploadSpeed }
-                val downloadSpeed = transfer?.downloadSpeed ?: torrents.sumOf { it.downloadSpeed }
-                val activeCount =
-                    transfer?.activeTorrents
-                        ?: torrents.count {
-                            !it.paused &&
-                                (it.uploadSpeed > 0L ||
-                                    it.downloadSpeed > 0L ||
-                                    it.progress < 1f)
-                        }
+                val summary = (torrentsLoad as? HubRemote.Ok)?.value
+                val uploadSpeed = transfer?.uploadSpeed ?: summary?.uploadSpeed ?: 0L
+                val downloadSpeed = transfer?.downloadSpeed ?: summary?.downloadSpeed ?: 0L
+                val activeCount = transfer?.activeTorrents ?: summary?.active
                 HubMetricGrid(
                     listOf(
                         HubMetric(
@@ -1216,13 +1247,13 @@ private fun DownloaderTasksTab(
                         ),
                         HubMetric(
                             "活跃种子",
-                            activeCount.toString(),
-                            "共 ${torrents.size} 个任务",
+                            activeCount?.toString() ?: "—",
+                            summary?.let { "共 ${it.total} 个任务" } ?: "读取中",
                             tokens.purple,
                         ),
                         HubMetric(
                             "受保护任务",
-                            torrents.count { it.protected }.toString(),
+                            summary?.protected?.toString() ?: "—",
                             if (canControl) "可控制普通任务" else "只读模式",
                             tokens.warning,
                         ),
@@ -1237,33 +1268,13 @@ private fun DownloaderTasksTab(
                         }
                     Detail(hint, error = transferLoad.status !in setOf(403, 404))
                 }
-                var pendingControl by remember { mutableStateOf<Pair<TorrentItem, Boolean>?>(null) }
-                var busyHash by remember { mutableStateOf("") }
-                val scope = rememberCoroutineScope()
-                fun submitControl(torrent: TorrentItem, pause: Boolean) {
-                    if (!enabled || !canControl || busyHash.isNotEmpty()) return
-                    busyHash = torrent.hash
-                    scope.launch {
-                        val action = if (pause) "pause" else "resume"
-                        try {
-                            // 暂停/恢复只允许通过安全链路发送 hashes 数组，并刷新列表核对结果。
-                            ws.repo.write(
-                                "qbittorrent/${selected.id}/torrents/$action",
-                                json("hashes" to listOf(torrent.hash)),
-                                "POST",
-                            )
-                            ws.feedback.value =
-                                (if (pause) "已提交暂停" else "已提交恢复") + " · ${torrent.name}"
-                            onRefresh()
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            ws.feedback.value = "操作未确认 · " + e.friendly()
-                        } finally {
-                            busyHash = ""
-                        }
-                    }
-                }
+                OutlinedTextField(
+                    value = search,
+                    onValueChange = { search = it.take(200) },
+                    label = { Text("筛选任务名称") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 when (torrentsLoad) {
                     HubRemote.Loading -> {
                         LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -1279,7 +1290,7 @@ private fun DownloaderTasksTab(
                         FailureLine(message, onRefresh)
                     }
                     is HubRemote.Ok -> {
-                        val items = torrentsLoad.value
+                        val items = torrentsLoad.value.page
                         if (items.isEmpty()) {
                             HomeCard(accentBarColor = tokens.border) {
                                 Text(
@@ -1292,7 +1303,7 @@ private fun DownloaderTasksTab(
                             }
                         } else {
                             Text(
-                                "共 ${items.size} 个任务 · 受保护 ${items.count { it.protected }} 个",
+                                "本页 ${items.size} 个任务 · 受保护 ${items.count { it.protected }} 个",
                                 style =
                                     MaterialTheme.typography.labelSmall.copy(
                                         fontFamily = HomeMonoFont
@@ -1305,9 +1316,17 @@ private fun DownloaderTasksTab(
                                         torrent = torrent,
                                         canControl = canControl,
                                         enabled = enabled,
-                                        busy = busyHash == torrent.hash,
+                                        busy = !enabled,
                                         onControl = { pause ->
-                                            pendingControl = torrent to pause
+                                            val label = if (pause) "暂停任务" else "恢复任务"
+                                            val detail = torrent.name + "\n" +
+                                                if (pause) "这会暂停下载器上的该种子任务。"
+                                                else "这会恢复下载器上的该种子任务。"
+                                            val target = Torrent(
+                                                selected.id, torrent.hash.lowercase(), torrent.name, torrent.state,
+                                                torrent.progress, humanRate(torrent.downloadSpeed), torrent.protected,
+                                            )
+                                            ws.ask(label, detail, "确认") { ws.repo.control(target) }
                                         },
                                     )
                                 }
@@ -1315,37 +1334,7 @@ private fun DownloaderTasksTab(
                         }
                     }
                 }
-                pendingControl?.let { (torrent, pause) ->
-                    val label = if (pause) "暂停任务" else "恢复任务"
-                    AlertDialog(
-                        onDismissRequest = { if (busyHash.isEmpty()) pendingControl = null },
-                        containerColor = tokens.bgDialog,
-                        shape = RoundedCornerShape(tokens.cardRadius),
-                        title = { Text(label) },
-                        text = {
-                            Text(
-                                "${torrent.name}\n" +
-                                    if (pause) "这会暂停下载器上的该种子任务。"
-                                    else "这会恢复下载器上的该种子任务。"
-                            )
-                        },
-                        confirmButton = {
-                            Button(
-                                {
-                                    pendingControl = null
-                                    submitControl(torrent, pause)
-                                },
-                                enabled = enabled && canControl && busyHash.isEmpty(),
-                                shape = RoundedCornerShape(tokens.controlRadius),
-                            ) {
-                                Text("确认")
-                            }
-                        },
-                        dismissButton = {
-                            TextButton({ pendingControl = null }) { Text("取消") }
-                        },
-                    )
-                }
+                pager.Controls(summary?.page, torrentsLoad == HubRemote.Loading)
             }
         }
     }

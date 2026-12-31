@@ -114,7 +114,7 @@ data class Feed(
     val siteRevision: Long = 0,
     val messages: List<Notice> = emptyList(),
     val songs: List<Song> = emptyList(),
-    val torrents: List<Torrent> = emptyList(),
+    val torrentRevision: Long = 0,
 )
 
 data class Prompt(
@@ -293,9 +293,8 @@ class Workspace(val app: HomeApp, val repo: Repository, parent: CoroutineScope) 
                             )
                         }
                         Page.Downloads -> old.append(repo.downloads(old.rows.size))
-                        Page.Torrents ->
-                            if (target.id == null) Feed(entries = repo.downloaders())
-                            else Feed(torrents = repo.torrents(target.id))
+                        // 下载与刷流中心按实例、页码加载，避免在这里重复读取整台下载器。
+                        Page.Torrents -> Feed(torrentRevision = ticket)
                         Page.Settings ->
                             if (repo.mobile) Feed(devices = repo.sessions()) else Feed()
                         Page.Members -> {

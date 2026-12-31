@@ -135,7 +135,8 @@ data class Torrent(
     val protected: Boolean,
 ) {
     val paused
-        get() = status.startsWith("paused", true) || status.startsWith("stopped", true)
+        get() = status.contains("pause", true) || status.startsWith("stopped", true) ||
+            status.equals("held", true)
 }
 
 data class Notice(
