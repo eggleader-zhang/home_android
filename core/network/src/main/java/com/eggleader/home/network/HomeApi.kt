@@ -255,12 +255,13 @@ class HomeApi(val transport: Transport, private val authorize: suspend () -> Str
     }
 
     suspend fun runs(offset: Int, attention: Boolean): Batch<Row> {
-        val rows =
-            list(
-                "media-workflows/runs?skip=$offset&limit=30&bucket=" +
-                    if (attention) "attention" else "all"
-            )
-        return Batch(rows.map { it.runRow() }, rows.size == 30)
+        val path = "media-workflows/runs?skip=$offset&limit=30&paged=true&bucket=" +
+            if (attention) "attention" else "all"
+        return when (val page = transport.read(path, authorize())) {
+            is JSONObject -> Batch(page.rows().map { it.runRow() }, page.getBoolean("more"))
+            is JSONArray -> Batch(page.objects().map { it.runRow() }, page.length() == 30)
+            else -> throw Fault(0, "入库任务列表格式异常")
+        }
     }
 
     suspend fun run(id: Long) = get("media-workflows/runs/$id").runRow()

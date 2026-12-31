@@ -62,6 +62,22 @@ class TransportTest {
         }
 
     @Test
+    fun workflowPagesAndExactTorrentLookupAreBackwardsCompatible() = runBlocking {
+        val rows = (1..30).joinToString(",") { """{"id":$it,"title":"item"}""" }
+        ok("""{"items":[$rows],"more":false}""")
+        assertFalse(api.runs(30, true).more)
+        assertEquals("/api/v1/media-workflows/runs?skip=30&limit=30&paged=true&bucket=attention", request().path)
+        ok("[$rows]")
+        assertTrue(api.runs(0, false).more)
+        request()
+        val hash = "a".repeat(40)
+        ok("""[{"hash":"other"},{"hash":"$hash","purpose":"media","state":"stoppedDL","read_only":true}]""")
+        val actual = requireNotNull(api.torrent(5, hash))
+        assertTrue(actual.protected && actual.paused)
+        assertEquals("/api/v1/qbittorrent/5/torrents?hash=$hash", request().path)
+    }
+
+    @Test
     fun restrictsOriginAndRejectsRedirects() = runBlocking {
         listOf(
                 "http://localhost",

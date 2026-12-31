@@ -977,7 +977,7 @@ private fun JobLogsTab(ws: Workspace, version: Any?, onRefresh: () -> Unit) {
                             fontWeight = FontWeight.SemiBold,
                             color = tokens.textPrimary,
                         )
-                        Detail("点击刷新可重新读取最近 100 条任务日志。")
+                        Detail("刷新可重新读取本页，切换上一页可查看较新的日志。")
                     }
                 } else {
                     Box(

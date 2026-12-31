@@ -14,15 +14,25 @@ internal data class HubPage<T>(
     val rows: List<T>,
     val more: Boolean,
     val total: Long?,
+    val beforeId: Long? = null,
 ) : List<T> by rows
 
 internal class HubPager(val size: Int) {
     var page by mutableIntStateOf(1)
         private set
 
+    private val anchors = mutableMapOf<Int, Long>()
+
+    internal fun next(data: HubPage<*>) {
+        if (!data.more) return
+        if (data.beforeId != null) anchors[page + 1] = data.beforeId else anchors.remove(page + 1)
+        page++
+    }
+
     fun path(route: String, numbered: Boolean = false): String {
         val join = if ('?' in route) "&" else "?"
-        val args = if (numbered) "page=$page" else "skip=${(page - 1) * size}&limit=$size"
+        val args = if (numbered) "page=$page" else anchors[page]?.let { "before_id=$it&limit=$size" }
+            ?: "skip=${(page - 1) * size}&limit=$size"
         return route + join + args
     }
 
@@ -36,7 +46,10 @@ internal class HubPager(val size: Int) {
             total != null -> page.toLong() * data.optInt("page_size", size) < total
             else -> count >= size
         }
-        return HubPage(rows, more && count > 0, total)
+        val last = if (data.optBoolean("cursor_supported") && count > 0)
+            data.optJSONArray("items")?.optJSONObject(count - 1)?.optLong("id")?.takeIf { it > 0 }
+        else null
+        return HubPage(rows, more && count > 0 && (last == null || last != anchors[page]), total, last)
     }
 
     @Composable
@@ -54,7 +67,7 @@ internal class HubPager(val size: Int) {
             TextButton({ if (page == shown && shown > 1) page-- },
                 enabled = page > 1 && !loading) { Text("上一页") }
             Detail("第 $shown 页" + (data?.total?.let { " · 共 $it 条" } ?: ""))
-            TextButton({ if (page == shown && more) page++ }, enabled = more) { Text("下一页") }
+            TextButton({ if (page == shown && data != null) next(data) }, enabled = more) { Text("下一页") }
         }
     }
 }

@@ -97,15 +97,24 @@ internal fun Playlists(st: Studio, compact: Boolean = false, adding: List<Song>?
     }
 }
 
+/** 仅分页显示，排序、移除和整单播放始终使用原始索引和完整版本。 */
+internal fun playlistIndices(size: Int, page: Int): IntRange {
+    val start = page.coerceIn(0, (size - 1).coerceAtLeast(0) / 30) * 30
+    return start until minOf(start + 30, size)
+}
+
 @Composable
 internal fun MixDetail(st: Studio, p: Shelf) {
+    var requestedPage by remember(p.id) { mutableIntStateOf(0) }
     val tokens = LocalHomeTokens.current
     val shape = RoundedCornerShape(tokens.controlRadius)
     Remote(st.api, "mobile/music/playlists/" + p.id, st.refresh) { list ->
-        val rows = list.rows()
+        val rows = remember(list) { list.rows() }
         val name = list.text("name")
-        val songs = rows.map { it.song() }
-        val order = rows.map { it.getString("entry") }
+        val songs = remember(list) { rows.map { it.song() } }
+        val order = remember(list) { rows.map { it.getString("entry") } }
+        val range = playlistIndices(rows.size, requestedPage)
+        val page = range.first / 30
         Group {
             HomeCard(accentBarColor = tokens.accent) {
                 Row(
@@ -187,8 +196,8 @@ internal fun MixDetail(st: Studio, p: Shelf) {
                         color = tokens.textTertiary,
                     )
                 }
-            rows.forEachIndexed { i, row ->
-                key(row.getString("entry")) {
+            range.forEach { i ->
+                key(order[i]) {
                     TrackRow(
                         st,
                         songs[i],
@@ -217,6 +226,7 @@ internal fun MixDetail(st: Studio, p: Shelf) {
                     )
                 }
             }
+            Step(page, range.last < rows.lastIndex) { requestedPage = it }
         }
     }
 }

@@ -18,6 +18,15 @@ class HubPagingTest {
     }
 
     @Test
+    fun jobLogPaginationAnchorsAtTheLastRawId() {
+        val pager = HubPager(100)
+        val data = JSONObject("""{"items":[{"id":123},{"id":100}],"cursor_supported":true,"more":true}""")
+        pager.next(pager.parse(data) { listOf(123) })
+        assertEquals("jobs/logs?before_id=100&limit=100&job_type=a+b", jobPagePath(pager, "logs", "a b"))
+        assertFalse(pager.parse(data) { listOf(123) }.more)
+    }
+
+    @Test
     fun brushCandidateUsesServerObservationAndPolicy() {
         val data = JSONObject("""{"items":[{"id":9,"observation":{"title":"item","size":10},"eligible":false,"reasons":["duplicate"]}],"policy_id":77}""")
         val row = parseBrushCandidates(data).single()

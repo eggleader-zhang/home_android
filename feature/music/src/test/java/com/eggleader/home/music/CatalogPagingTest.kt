@@ -6,6 +6,13 @@ import org.junit.Test
 
 class CatalogPagingTest {
     @Test
+    fun playlistWindowRetainsAbsoluteIndicesWhenLastItemIsRemoved() {
+        assertEquals((0..499).toList(), (0..16).flatMap { playlistIndices(500, it) })
+        assertEquals(30..59, playlistIndices(60, 2))
+        assertTrue(playlistIndices(0, 2).isEmpty())
+    }
+
+    @Test
     fun rawOffsetSurvivesFilteredAndShortPages() {
         val block = JSONObject("""{"items":[],"offset":30,"next_offset":41,"has_more":true}""")
         assertEquals(41, block.catalogNext(30, 30))
