@@ -19,6 +19,18 @@ class MediaPagingTest {
     }
 
     @Test
+    fun deferredSeasonsDoNotInventMissingEpisodes() {
+        val summary = parseTvComparison(JSONObject("""{"missing_episode_count":99,"episodes":{"deferred":true,"seasons":[{"season_number":1},{"season_number":12}],"in_library_count":2}}"""))
+        assertEquals(listOf(1, 12), summary.seasons)
+        assertEquals(0, summary.missingCount)
+        assertFalse(summary.allInLibrary)
+        val unavailable = parseTvComparison(JSONObject("""{"episodes":{"tmdb_error":"failed","missing_count":10}}"""))
+        assertFalse(unavailable.allInLibrary)
+        assertTrue(unavailable.unavailable)
+        assertEquals(0, unavailable.missingCount)
+    }
+
+    @Test
     fun failedOrPartialDoesNotAdvanceClock() {
         val partial = JSONObject("""{"complete":false}""")
         val good = JSONObject("""{"complete":true}""")

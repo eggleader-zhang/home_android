@@ -56,6 +56,8 @@ import com.eggleader.home.designsystem.HomeMonoFont
 import com.eggleader.home.designsystem.HomeTokens
 import com.eggleader.home.designsystem.LocalHomeTokens
 import com.eggleader.home.designsystem.Section
+import com.eggleader.home.designsystem.HomeSectionTabs
+import com.eggleader.home.designsystem.Remote
 import com.eggleader.home.domain.bytes
 import com.eggleader.home.domain.json
 import com.eggleader.home.model.Fault
@@ -221,6 +223,9 @@ internal data class TvComparison(
     val missingKeys: List<String>,
     val missingCount: Int,
     val allInLibrary: Boolean,
+    val deferred: Boolean = false,
+    val seasons: List<Int> = emptyList(),
+    val unavailable: Boolean = false,
 )
 
 /** 媒体库单屏详情数据：聚合 Hero、卡点、文件、元数据与剧集对比。 */
@@ -1619,6 +1624,10 @@ internal fun parseMissingEpisodeKeys(source: JSONObject): List<String> {
 
 /** 解析 TMDB 剧集对比：集数列表、已播/已入库汇总与缺失集列表。 */
 internal fun parseTvComparison(source: JSONObject): TvComparison {
+    val block = source.optJSONObject("episodes")
+    val deferred = block?.optBoolean("deferred") == true
+    val unavailable = block != null && !block.isNull("tmdb_error") &&
+        block.optString("tmdb_error") !in setOf("", "false")
     val episodes = parseEpisodeList(source)
     val countSources =
         listOfNotNull(
@@ -1674,8 +1683,15 @@ internal fun parseTvComparison(source: JSONObject): TvComparison {
         airedCount = airedCount,
         inLibraryCount = inLibraryCount,
         missingKeys = missingKeys,
-        missingCount = missingCount,
-        allInLibrary = allInLibrary,
+        missingCount = if (deferred || unavailable) 0 else missingCount,
+        allInLibrary = !deferred && !unavailable && allInLibrary,
+        deferred = deferred,
+        unavailable = unavailable,
+        seasons = block?.optJSONArray("seasons")?.let { values ->
+            (0 until values.length()).mapNotNull {
+                values.optJSONObject(it)?.optInt("season_number")?.takeIf { n -> n in 1..9999 }
+            }.distinct().sorted()
+        }.orEmpty(),
     )
 }
 
@@ -1694,6 +1710,8 @@ internal fun episodeCellLabel(episode: TvEpisode): String {
 /** 生成剧集对比缺集说明文案。 */
 internal fun tvMissingSummary(tv: TvComparison): String =
     when {
+        tv.unavailable -> "剧集资料暂不可用，暂不判断缺集"
+        tv.deferred -> "选择季后核对已播和缺失剧集"
         tv.missingCount > 0 && tv.missingKeys.isNotEmpty() -> {
             val shown = tv.missingKeys.take(12).joinToString("、")
             val suffix =
@@ -2194,7 +2212,9 @@ internal fun MediaLibraryDetail(c: Cinema, p: MoviePage, refresh: Long) {
         loading = true
         if (detail == null) error = ""
         try {
-            val response = c.app.read("media-library/simple/by-tmdb/${p.type}/${p.id}")
+            val path = "media-library/simple/by-tmdb/${p.type}/${p.id}"
+            val response = c.app.read(if (p.type == "tv") "$path?episode_mode=summary" else path)
+            ensureActive()
             detail = parseMediaLibraryDetail(response)
             error = ""
         } catch (e: CancellationException) {
@@ -2591,125 +2611,159 @@ internal fun MediaLibraryDetail(c: Cinema, p: MoviePage, refresh: Long) {
         // 卡片 3：剧集专属 TMDB 剧集对比与缺失剧集补订入口。
         if (data.mediaType == "tv" && data.tv != null) {
             val tv = data.tv
-            HomeCard(
-                accentBarColor = if (tv.allInLibrary) tokens.success else tokens.warning
-            ) {
-                Section("TMDB 剧集对比")
-                Text(
-                    "已入库 ${tv.inLibraryCount} / TMDB 已播出 ${tv.airedCount} 集",
-                    style =
-                        MaterialTheme.typography.bodyMedium.copy(
-                            fontFamily = HomeMonoFont
-                        ),
-                    fontWeight = FontWeight.Bold,
-                    color = tokens.textPrimary,
-                )
-                Text(
-                    tvMissingSummary(tv),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (tv.allInLibrary) tokens.success else tokens.warning,
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    EpisodeStatus.entries.forEach { status ->
-                        HomeBadge(
-                            text = "${status.emoji} ${status.label}",
-                            color = episodeStatusColor(tokens, status),
-                            mono = true,
+            if (!tv.deferred) {
+                LibraryEpisodes(c, p, data, tv)
+            } else {
+                var selected by remember(p.id, tv.seasons) { mutableIntStateOf(0) }
+                HomeCard {
+                    Section("TMDB 剧集对比")
+                    Detail("已入库 ${tv.inLibraryCount} 集 · " + tvMissingSummary(tv))
+                    if (tv.seasons.isNotEmpty()) {
+                        HomeSectionTabs(
+                            items = listOf(0) + tv.seasons,
+                            selected = selected,
+                            label = { if (it == 0) "季目录" else "第 $it 季" },
+                            onSelect = { selected = it },
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
                 }
-                if (tv.episodes.isNotEmpty()) {
-                    tv.episodes
-                        .groupBy { it.season }
-                        .toSortedMap()
-                        .forEach { (season, episodes) ->
-                            Text(
-                                "第 $season 季",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = tokens.textSecondary,
-                            )
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                episodes
-                                    .sortedBy { it.episode }
-                                    .chunked(6)
-                                    .forEach { line ->
-                                        Row(
-                                            Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                if (selected > 0) {
+                    val season = selected
+                    val url = "media-library/simple/by-tmdb/tv/${p.id}?season=$season"
+                    Remote(c.app, url, refresh to reload, clearOnError = true) { result ->
+                        if (result.optLong("tmdb_id") == p.id && result.optInt("season") == season &&
+                            result.optString("media_type") == "tv") {
+                            LibraryEpisodes(c, p, data, parseTvComparison(result))
+                        } else Detail("本季资料无法核实，请刷新后重试", true)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LibraryEpisodes(c: Cinema, p: MoviePage, data: MediaLibraryDetailData, tv: TvComparison) {
+    val tokens = LocalHomeTokens.current
+    val shape = RoundedCornerShape(tokens.controlRadius)
+    HomeCard(
+        accentBarColor = if (tv.allInLibrary) tokens.success else tokens.warning
+    ) {
+        Section("TMDB 剧集对比")
+        if (!tv.unavailable) Text(
+            "已入库 ${tv.inLibraryCount} / TMDB 已播出 ${tv.airedCount} 集",
+            style =
+                MaterialTheme.typography.bodyMedium.copy(
+                    fontFamily = HomeMonoFont
+                ),
+            fontWeight = FontWeight.Bold,
+            color = tokens.textPrimary,
+        )
+        Text(
+            tvMissingSummary(tv),
+            style = MaterialTheme.typography.bodySmall,
+            color = if (tv.allInLibrary) tokens.success else tokens.warning,
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            EpisodeStatus.entries.forEach { status ->
+                HomeBadge(
+                    text = "${status.emoji} ${status.label}",
+                    color = episodeStatusColor(tokens, status),
+                    mono = true,
+                )
+            }
+        }
+        if (tv.episodes.isNotEmpty()) {
+            tv.episodes
+                .groupBy { it.season }
+                .toSortedMap()
+                .forEach { (season, episodes) ->
+                    Text(
+                        "第 $season 季",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = tokens.textSecondary,
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        episodes
+                            .sortedBy { it.episode }
+                            .chunked(6)
+                            .forEach { line ->
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    line.forEach { episode ->
+                                        val color =
+                                            episodeStatusColor(tokens, episode.status)
+                                        val cellShape =
+                                            RoundedCornerShape(tokens.controlRadius)
+                                        Box(
+                                            Modifier.weight(1f)
+                                                .heightIn(min = 34.dp)
+                                                .clip(cellShape)
+                                                .background(color.copy(alpha = 0.16f))
+                                                .border(
+                                                    1.dp,
+                                                    color.copy(alpha = 0.5f),
+                                                    cellShape,
+                                                )
+                                                .padding(vertical = 4.dp),
+                                            contentAlignment = Alignment.Center,
                                         ) {
-                                            line.forEach { episode ->
-                                                val color =
-                                                    episodeStatusColor(tokens, episode.status)
-                                                val cellShape =
-                                                    RoundedCornerShape(tokens.controlRadius)
-                                                Box(
-                                                    Modifier.weight(1f)
-                                                        .heightIn(min = 34.dp)
-                                                        .clip(cellShape)
-                                                        .background(color.copy(alpha = 0.16f))
-                                                        .border(
-                                                            1.dp,
-                                                            color.copy(alpha = 0.5f),
-                                                            cellShape,
-                                                        )
-                                                        .padding(vertical = 4.dp),
-                                                    contentAlignment = Alignment.Center,
-                                                ) {
-                                                    Text(
-                                                        episodeCellLabel(episode),
-                                                        color = color,
-                                                        style =
-                                                            MaterialTheme.typography.labelSmall
-                                                                .copy(
-                                                                    fontFamily = HomeMonoFont,
-                                                                    fontWeight = FontWeight.Bold,
-                                                                ),
-                                                        maxLines = 1,
-                                                    )
-                                                }
-                                            }
-                                            repeat(6 - line.size) {
-                                                Spacer(Modifier.weight(1f))
-                                            }
+                                            Text(
+                                                episodeCellLabel(episode),
+                                                color = color,
+                                                style =
+                                                    MaterialTheme.typography.labelSmall
+                                                        .copy(
+                                                            fontFamily = HomeMonoFont,
+                                                            fontWeight = FontWeight.Bold,
+                                                        ),
+                                                maxLines = 1,
+                                            )
                                         }
                                     }
+                                    repeat(6 - line.size) {
+                                        Spacer(Modifier.weight(1f))
+                                    }
+                                }
                             }
-                        }
-                } else {
-                    Detail("暂无剧集对比明细")
-                }
-                if (tv.missingCount > 0) {
-                    Button(
-                        onClick = {
-                            c.open(
-                                MoviePage(
-                                    "订阅设置",
-                                    p.id,
-                                    p.type,
-                                    subscription = data.subscriptionId,
-                                    title = data.title,
-                                )
-                            )
-                        },
-                        enabled = c.subscribe,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = shape,
-                        colors =
-                            ButtonDefaults.buttonColors(
-                                containerColor = tokens.accent,
-                                contentColor = tokens.textOnAccent,
-                            ),
-                    ) {
-                        Text("一键补订缺失剧集", fontWeight = FontWeight.Bold)
-                    }
-                    if (!c.subscribe) {
-                        Detail("当前账号需要订阅控制权限才能补订缺失剧集。")
                     }
                 }
+        } else {
+            Detail("暂无剧集对比明细")
+        }
+        if (tv.missingCount > 0) {
+            Button(
+                onClick = {
+                    c.open(
+                        MoviePage(
+                            "订阅设置",
+                            p.id,
+                            p.type,
+                            subscription = data.subscriptionId,
+                            title = data.title,
+                        )
+                    )
+                },
+                enabled = c.subscribe,
+                modifier = Modifier.fillMaxWidth(),
+                shape = shape,
+                colors =
+                    ButtonDefaults.buttonColors(
+                        containerColor = tokens.accent,
+                        contentColor = tokens.textOnAccent,
+                    ),
+            ) {
+                Text("一键补订缺失剧集", fontWeight = FontWeight.Bold)
+            }
+            if (!c.subscribe) {
+                Detail("当前账号需要订阅控制权限才能补订缺失剧集。")
             }
         }
     }
