@@ -19,11 +19,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.eggleader.home.designsystem.*
 import com.eggleader.home.domain.json
 import com.eggleader.home.model.*
 import java.util.Locale
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -120,7 +127,46 @@ internal data class DockerContainersSnapshot(
     val partial: Boolean,
     val refreshedAt: Long,
     val lastUpdateCheckAt: Long,
+    val loadedHosts: Int = 0,
+    val totalHosts: Int = 0,
 )
+
+internal suspend fun loadDockerHosts(
+    hosts: List<DockerEndpoint>,
+    read: suspend (String) -> JSONObject,
+    show: (DockerContainersSnapshot) -> Unit,
+) = coroutineScope {
+    val parts = sortedMapOf<Int, DockerContainersSnapshot>()
+    val capacity = Semaphore(3)
+    val publish = Mutex()
+    hosts.forEachIndexed { index, host ->
+        launch {
+            val part = try {
+                capacity.withPermit {
+                    parseDockerContainers(read("docker/containers?compact=true&endpoint_id=${host.id}"))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (e is Fault && e.status in setOf(401, 403)) throw e
+                val error = DockerEndpointSummary(host.id, host.name, false, e.friendly(), false, 0)
+                DockerContainersSnapshot(emptyList(), listOf(error), true, 0, 0)
+            }
+            publish.withLock {
+                ensureActive()
+                parts[index] = part
+                show(DockerContainersSnapshot(
+                    items = parts.values.flatMap { it.items },
+                    endpointStatuses = parts.values.flatMap { it.endpointStatuses },
+                    partial = parts.values.any { it.partial },
+                    refreshedAt = parts.values.maxOf { it.refreshedAt },
+                    lastUpdateCheckAt = parts.values.maxOf { it.lastUpdateCheckAt },
+                    loadedHosts = parts.size, totalHosts = hosts.size,
+                ))
+            }
+        }
+    }
+}
 
 /** Docker 异步升级任务模型。 */
 internal data class DockerUpdateJob(
@@ -555,6 +601,27 @@ internal fun parseDockerUpdateJobs(data: JSONObject): List<DockerUpdateJob> {
     }
 }
 
+internal data class DockerJobPage(
+    val history: List<DockerUpdateJob>,
+    val active: List<DockerUpdateJob>,
+    val next: Long?,
+    val moreActive: Boolean,
+)
+
+internal fun dockerJobPage(data: JSONObject): DockerJobPage {
+    val recent = parseDockerUpdateJobs(data)
+    val pinned = data.optJSONArray("active")?.let {
+        parseDockerUpdateJobs(JSONObject().put("items", it))
+    }.orEmpty()
+    val active = (pinned + recent).filter { it.active }.distinctBy { it.id }
+    val ids = active.mapTo(mutableSetOf()) { it.id }
+    return DockerJobPage(
+        recent.filterNot { it.id in ids }, active,
+        data.anyLong("next_before_id")?.takeIf { it > 0 && data.optBoolean("more") },
+        data.optBoolean("active_more"),
+    )
+}
+
 /** Docker 容器分组：按 compose_project 归类，无项目归入“独立容器 / Standalone”，有更新的分组优先。 */
 internal const val DockerStandaloneKey = "__standalone__"
 
@@ -839,7 +906,9 @@ private fun DockerWorkbenchTab(
 
     // 本地上刷计数器：活跃任务全部结束后自动刷新一次容器列表与任务列表。
     var containersTick by remember { mutableIntStateOf(0) }
-    var jobs by remember { mutableStateOf<List<DockerUpdateJob>>(emptyList()) }
+    var jobPage by remember { mutableStateOf<DockerJobPage?>(null) }
+    var cursors by remember { mutableStateOf(emptyList<Long>()) }
+    var showHistory by remember { mutableStateOf(false) }
     var jobsError by remember { mutableStateOf("") }
     var jobsLoaded by remember { mutableStateOf(false) }
     var reloadJobs by remember { mutableIntStateOf(0) }
@@ -862,61 +931,70 @@ private fun DockerWorkbenchTab(
         )
     }
 
-    val containersPath =
-        if (effectiveEndpointId > 0L) "docker/containers?endpoint_id=$effectiveEndpointId"
-        else "docker/containers"
-    val containersLoad =
-        rememberHubRemote("docker-containers-$effectiveEndpointId", containerVersion) {
-            parseDockerContainers(repo.read(containersPath))
+    val containersLoad: HubRemote<DockerContainersSnapshot> = when {
+        endpointsLoad == HubRemote.Loading -> HubRemote.Loading
+        endpointsLoad is HubRemote.Error && endpointsLoad.status in setOf(401, 403) -> endpointsLoad
+        else -> key(containerVersion, endpoints) {
+            produceState<HubRemote<DockerContainersSnapshot>>(HubRemote.Loading) {
+                try {
+                    val targets = endpoints.filter { it.isActive }
+                    if (effectiveEndpointId <= 0 && targets.size > 1) {
+                        loadDockerHosts(targets, { repo.read(it) }) { value = HubRemote.Ok(it) }
+                    } else {
+                        val filter = if (effectiveEndpointId > 0) "&endpoint_id=$effectiveEndpointId" else ""
+                        val snapshot = parseDockerContainers(repo.read("docker/containers?compact=true$filter"))
+                        currentCoroutineContext().ensureActive()
+                        value = HubRemote.Ok(snapshot)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    value = HubRemote.Error(e.friendly(), (e as? Fault)?.status ?: 0)
+                }
+            }.value
         }
+    }
     val snapshot = (containersLoad as? HubRemote.Ok)?.value
     val containers = snapshot?.items.orEmpty()
 
-    // 读取升级任务列表；刷新或手动重载时重新拉取。
-    LaunchedEffect(version, reloadJobs) {
-        try {
-            jobs = parseDockerUpdateJobs(repo.read("docker/update-jobs"))
-            jobsError = ""
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            jobsError =
-                when ((e as? Fault)?.status) {
-                    403 -> "当前账号无权查看升级任务"
-                    404 -> "当前后端不支持升级任务接口"
-                    else -> "升级任务读取失败 · ${e.friendly()}"
+    // 历史记录按游标读取。活跃任务独立于历史页，后台停轮询，恢复时复核。
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle, version, reloadJobs, cursors) {
+        jobsLoaded = false
+        val cursor = cursors.lastOrNull()?.let { "&before_id=$it" }.orEmpty()
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (isActive) {
+                try {
+                    val data = repo.read("docker/update-jobs?paged=true&limit=20$cursor")
+                    ensureActive()
+                    val current = dockerJobPage(data)
+                    if (jobPage?.active?.isNotEmpty() == true && current.active.isEmpty()) containersTick++
+                    jobPage = current
+                    jobsError = ""
+                    jobsLoaded = true
+                    if (current.active.isEmpty()) break
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    jobsLoaded = true
+                    val status = (e as? Fault)?.status
+                    jobsError = when (status) {
+                        403 -> "当前账号无权查看升级任务"
+                        404 -> "当前后端不支持升级任务接口"
+                        else -> "升级任务读取失败 · ${e.friendly()}"
+                    }
+                    if (status in setOf(401, 403, 404)) {
+                        jobPage = null
+                        break
+                    }
+                    if (jobPage?.active.isNullOrEmpty()) break
                 }
-        } finally {
-            jobsLoaded = true
-        }
-    }
-    val activeJobs = jobs.filter { it.active }
-    // 存在活跃任务时每 3 秒自动轮询一次升级进度。
-    LaunchedEffect(activeJobs.isNotEmpty()) {
-        if (activeJobs.isEmpty()) return@LaunchedEffect
-        while (isActive) {
-            delay(3000L)
-            try {
-                jobs = parseDockerUpdateJobs(repo.read("docker/update-jobs"))
-                jobsError = ""
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                jobsError = "升级进度轮询失败 · ${e.friendly()}"
+                delay(3000L)
             }
         }
     }
-    // 活跃任务全部结束时自动刷新一次容器列表与任务列表。
-    var hadActive by remember { mutableStateOf(false) }
-    LaunchedEffect(activeJobs.isNotEmpty()) {
-        if (activeJobs.isNotEmpty()) {
-            hadActive = true
-        } else if (hadActive) {
-            hadActive = false
-            containersTick++
-            reloadJobs++
-        }
-    }
+    val activeJobs = jobPage?.active.orEmpty()
+    val jobs = jobPage?.history.orEmpty()
 
     var busyKey by remember { mutableStateOf("") }
     var pendingAction by remember { mutableStateOf<Pair<DockerContainer, String>?>(null) }
@@ -1037,12 +1115,33 @@ private fun DockerWorkbenchTab(
                 onCancel = ::cancelJob,
                 onCancelActive = ::cancelActiveJobs,
             )
-        } else if (jobsLoaded && jobs.isNotEmpty() && jobsError.isBlank()) {
-            // 无活跃任务时展示最近一条任务结果，便于确认中止/完成状态。
-            val latest = jobs.maxByOrNull { it.createdAt.takeIf { t -> t > 0L } ?: it.id } ?: jobs.last()
-            RecentUpgradeCard(job = latest)
+        } else if (!showHistory && jobsLoaded && jobs.isNotEmpty() && jobsError.isBlank()) {
+            RecentUpgradeCard(job = jobs.first())
         }
-        if (jobsError.isNotBlank()) Detail(jobsError)
+        if (jobPage?.moreActive == true) Detail("活跃区显示最近 200 项，其余任务可在历史页查阅")
+        if (jobsError.isNotBlank()) FailureLine(jobsError) { reloadJobs++ }
+        if (jobPage != null) {
+            TextButton({
+                showHistory = !showHistory
+                if (!showHistory) cursors = emptyList()
+            }) { Text(if (showHistory) "收起升级历史" else "查看升级历史") }
+            if (showHistory) {
+                if (!jobsLoaded) LinearProgressIndicator(Modifier.fillMaxWidth())
+                else if (jobsError.isBlank()) {
+                    jobs.forEach { job -> key(job.id) { RecentUpgradeCard(job, history = true) } }
+                    if (jobs.isEmpty()) Detail("本页暂无已结束的任务")
+                }
+                val next = jobPage?.next
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    TextButton({ cursors = cursors.dropLast(1) }, enabled = jobsLoaded && cursors.isNotEmpty()) {
+                        Text("上一页")
+                    }
+                    Detail("第 ${cursors.size + 1} 页")
+                    TextButton({ if (next != null && next !in cursors) cursors = cursors + next },
+                        enabled = jobsLoaded && jobsError.isBlank() && next != null) { Text("下一页") }
+                }
+            }
+        }
 
         when (containersLoad) {
             HubRemote.Loading -> {
@@ -1060,6 +1159,10 @@ private fun DockerWorkbenchTab(
             }
             is HubRemote.Ok -> {
                 val loaded = containersLoad.value
+                if (loaded.totalHosts > 1) {
+                    Detail("已读取 ${loaded.loadedHosts} / ${loaded.totalHosts} 台主机")
+                    if (loaded.loadedHosts < loaded.totalHosts) LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
                 val endpoint = endpointsById[effectiveEndpointId]
                 val summary =
                     loaded.endpointStatuses.firstOrNull { it.endpointId == effectiveEndpointId }
@@ -1131,7 +1234,8 @@ private fun DockerWorkbenchTab(
                             HubMetric(
                                 "容器总数",
                                 containers.size.toString(),
-                                if (loaded.partial) "部分数据" else "已同步",
+                                if (loaded.loadedHosts < loaded.totalHosts) "正在读取"
+                                else if (loaded.partial) "部分数据" else "已同步",
                                 tokens.accent,
                             ),
                             HubMetric(
@@ -1216,7 +1320,8 @@ private fun DockerWorkbenchTab(
                             }
                         }
                         if (isExpanded) {
-                            group.containers.forEach { container ->
+                            var visible by remember(group.key, effectiveEndpointId) { mutableIntStateOf(30) }
+                            group.containers.take(visible).forEach { container ->
                                 key("docker-${container.endpointId}-${container.id}") {
                                     DockerContainerCard(
                                         container = container,
@@ -1231,6 +1336,8 @@ private fun DockerWorkbenchTab(
                                     )
                                 }
                             }
+                            if (group.containers.size > visible)
+                                TextButton({ visible += 30 }) { Text("加载更多容器") }
                         }
                     }
                 }
@@ -1513,7 +1620,7 @@ private fun ActiveUpgradeCard(
 
 /** 最近一次升级任务结果卡片：用于展示完成、失败或已中止状态。 */
 @Composable
-private fun RecentUpgradeCard(job: DockerUpdateJob) {
+private fun RecentUpgradeCard(job: DockerUpdateJob, history: Boolean = false) {
     val tokens = LocalHomeTokens.current
     val status = job.normalizedStatus
     val kind = dockerJobStatusKind(status)
@@ -1526,7 +1633,8 @@ private fun RecentUpgradeCard(job: DockerUpdateJob) {
         ) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    "最近升级任务 · ${job.containerName.ifBlank { "容器 #${job.containerId}" }}",
+                    (if (history) "升级任务" else "最近升级任务") +
+                        " · ${job.containerName.ifBlank { "容器 #${job.containerId}" }}",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = tokens.textPrimary,

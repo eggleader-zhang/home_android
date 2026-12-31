@@ -11,6 +11,30 @@ import org.junit.Test
 /** Phase 5 设备巡检、通知中心与定时任务的纯函数单元测试。 */
 class Phase5Test {
     @Test
+    fun dockerJobsKeepActiveAndHistorySeparate() {
+        val page = dockerJobPage(JSONObject("""{"items":[{"id":4,"status":"running"},{"id":3,"status":"succeeded"}],
+            "active":[{"id":4,"status":"running"},{"id":1,"status":"queued"}],"more":true,"next_before_id":3}"""))
+        assertEquals(listOf(3L), page.history.map { it.id })
+        assertEquals(listOf(4L, 1L), page.active.map { it.id })
+        assertEquals(3L, page.next)
+    }
+
+    @Test
+    fun dockerPublishesPerHostAndRetainsOfflineState() = kotlinx.coroutines.runBlocking {
+        val hosts = parseDockerEndpoints(JSONObject("""{"items":[{"id":1},{"id":2},{"id":3}]}"""))
+        val updates = mutableListOf<DockerContainersSnapshot>()
+        loadDockerHosts(hosts, { path ->
+            val id = path.substringAfter("endpoint_id=").toLong()
+            if (id == 2L) throw Fault(503, "offline")
+            JSONObject("""{"items":[{"id":"abcdef123456","endpoint_id":$id,"name":"host"}]}""")
+        }) { updates.add(it) }
+        assertEquals(listOf(1, 2, 3), updates.map { it.loadedHosts })
+        assertTrue(updates.last().partial)
+        assertEquals(listOf(1L, 3L), updates.last().items.map { it.endpointId })
+        assertEquals(2L, updates.last().endpointStatuses.single().endpointId)
+    }
+
+    @Test
     fun routesAndPermissionsMatchPhaseFiveRules() {
         assertEquals(Page.Devices, destination("docker"))
         assertEquals(Page.Devices, destination("docker_updates"))
