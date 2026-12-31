@@ -465,9 +465,25 @@ private fun Collection(st: Studio, history: Boolean) {
 
 // Plex offsets count raw records including those filtered by the server.
 internal fun JSONObject.catalogNext(offset: Int, limit: Int): Int {
-    require(optInt("offset", offset) == offset)
-    val next = optInt("next_offset", offset + limit)
-    require(next > offset && next <= offset + limit && next <= 1_000_000)
+    require(offset in 0..1_000_000 && limit in 1..100)
+    fun integer(key: String, fallback: Int): Int {
+        if (!has(key)) return fallback
+        return when (val raw = opt(key)) {
+            is Int -> raw
+            is Long -> Math.toIntExact(raw)
+            else -> error("曲库分页位置无效")
+        }
+    }
+    require(integer("offset", offset) == offset)
+    val count = optJSONArray("items")?.length() ?: 0
+    val more = optBoolean("has_more")
+    val next = integer("next_offset", offset + limit)
+    require(next in (offset + count)..(offset + limit))
+    require(!more || (next > offset && next <= 1_000_000))
+    if (has("next_offset") && !isNull("total")) {
+        val total = integer("total", next)
+        require(next <= total && (!more || next < total))
+    }
     return next
 }
 
@@ -589,6 +605,14 @@ private fun Catalog(st: Studio, p: Shelf) {
             else "music/servers/$server/items/${p.id}/children?kind=$type"
         val currentOffset = offsets.last()
         Remote(st.api, "$path&offset=$currentOffset&limit=30", st.refresh) { data ->
+            val position = runCatching { data.catalogNext(currentOffset, 30) }.getOrNull()
+            if (position == null) {
+                Detail("曲库分页异常，请刷新后重试")
+                Step(page, false) {
+                    if (it < page && offsets.lastIndex == page) offsets = offsets.dropLast(1)
+                }
+                return@Remote
+            }
             val rows = data.rows()
             if (type == "track") {
                 if (p.name == "专辑" && (data.optBoolean("has_more") || page > 0)) {
@@ -598,9 +622,10 @@ private fun Catalog(st: Studio, p: Shelf) {
                             var offset = 0
                             do {
                                 val batch = st.api.read("$path&offset=$offset&limit=100")
+                                val next = batch.catalogNext(offset, 100)
                                 all += batch.rows().map { it.song() }
                                 if (!batch.optBoolean("has_more")) break
-                                offset = batch.catalogNext(offset, 100)
+                                offset = next
                                 require(offset < 1000)
                             } while (true)
                             require(all.isNotEmpty() && all.size < 1000)
@@ -674,12 +699,9 @@ private fun Catalog(st: Studio, p: Shelf) {
                     }
                 }
             }
-            val more = data.optBoolean("has_more")
-            val next = if (more) runCatching { data.catalogNext(currentOffset, 30) }.getOrNull() else null
-            if (more && next == null) Detail("曲库分页异常，请刷新后重试")
-            Step(page, next != null) {
+            Step(page, data.optBoolean("has_more")) {
                 if (offsets.lastIndex == page)
-                    offsets = if (it < page) offsets.dropLast(1) else offsets + requireNotNull(next)
+                    offsets = if (it < page) offsets.dropLast(1) else offsets + position
             }
         }
     }

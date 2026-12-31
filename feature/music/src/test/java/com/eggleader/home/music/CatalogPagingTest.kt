@@ -13,6 +13,18 @@ class CatalogPagingTest {
     }
 
     @Test
+    fun catalogRejectsOverlappingOrInvalidFinalPages() {
+        val block = JSONObject("""{"offset":20,"next_offset":22,"items":[{},{}],"total":22,"has_more":false}""")
+        assertEquals(22, block.catalogNext(20, 30))
+        for (position in listOf(19, 20, 21, 23, "22", 22.5, JSONObject.NULL)) {
+            block.put("next_offset", position)
+            assertTrue(runCatching { block.catalogNext(20, 30) }.isFailure)
+        }
+        block.put("next_offset", 22).put("has_more", true)
+        assertTrue(runCatching { block.catalogNext(20, 30) }.isFailure)
+    }
+
+    @Test
     fun rawOffsetSurvivesFilteredAndShortPages() {
         val block = JSONObject("""{"items":[],"offset":30,"next_offset":41,"has_more":true}""")
         assertEquals(41, block.catalogNext(30, 30))
