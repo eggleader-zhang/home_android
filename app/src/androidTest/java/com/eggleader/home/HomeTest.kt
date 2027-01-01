@@ -87,6 +87,26 @@ class HomeTest {
     @Volatile private var layouts = false
     @Volatile private var films = false
     @Volatile private var sound = false
+    @Volatile private var library = false
+    @Volatile private var apple = false
+    @Volatile private var appleMode = "music/apple/state"
+    private val sampleApple by lazy {
+        val fixture = InstrumentationRegistry.getInstrumentation().context.assets
+            .open("music-apple-v1.json").bufferedReader().use { it.readText() }
+        org.json.JSONObject(fixture)
+    }
+    @Volatile private var listenOnly = false
+    @Volatile private var loseMusicReply = false
+    @Volatile private var denyMusicChoices = false
+    @Volatile private var receiptKey = ""
+    @Volatile private var lastMusicRequest = ""
+    private val musicCommands = AtomicInteger()
+    private val musicChecks = AtomicInteger()
+    private val sampleLibrary by lazy {
+        val fixture = InstrumentationRegistry.getInstrumentation().context.assets
+            .open("music-subscriptions-v1.json").bufferedReader().use { it.readText() }
+        org.json.JSONObject(fixture)
+    }
     @Volatile private var allowedOffline = true
     @Volatile private var patchCount = 0
     private val signer by lazy {
@@ -143,7 +163,7 @@ class HomeTest {
                     val path = request.requestUrl!!.encodedPath.removePrefix("/api/v1/")
                     if (path == "mobile/capabilities")
                         return ok(
-                            """{"version":1,"unified_push":false,"instance_id":"${digest(signer.public.encoded)}","route_key":"${encoded(signer.public.encoded)}","features":{"reports":${if(insights)1 else 0},"insights":${if(insights)1 else 0},"music":${if(sound)1 else 0},"offline_music":${if(sound)1 else 0},"media":${if(films)1 else 0},"video":${if(films)1 else 0},"calendar":${if(films)1 else 0},"layout":${if(layouts)1 else 0}}}"""
+                            """{"version":1,"unified_push":false,"instance_id":"${digest(signer.public.encoded)}","route_key":"${encoded(signer.public.encoded)}","features":{"reports":${if(insights)1 else 0},"insights":${if(insights)1 else 0},"music":${if(sound)1 else 0},"music_subscriptions":${if(library)1 else 0},"music_apple":${if(apple)1 else 0},"offline_music":${if(sound)1 else 0},"media":${if(films)1 else 0},"video":${if(films)1 else 0},"calendar":${if(films)1 else 0},"layout":${if(layouts)1 else 0}}}"""
                         )
                     if (path == "mobile/sessions" && request.method == "POST") {
                         return if ("second_factor=123456" in request.body.readUtf8()) token(true)
@@ -166,6 +186,58 @@ class HomeTest {
                     }
                     if (denied || request.getHeader("Authorization") != "Bearer fixture")
                         return MockResponse().setResponseCode(401)
+                    if (library) {
+                        if (apple && path == "music/access") return ok(
+                            org.json.JSONObject(sampleLibrary.getJSONObject(path).toString()).put("apple", true).toString()
+                        )
+                        if (apple && path.startsWith("music/apple/")) {
+                            if (request.getHeader("Music-User-Token") != null) return MockResponse().setResponseCode(403)
+                            val key = when (path) {
+                                "music/apple/state" -> appleMode
+                                "music/apple/differences" -> request.requestUrl?.queryParameter("bucket").orEmpty()
+                                "music/apple/disconnect" -> {
+                                    lastMusicRequest = request.body.readUtf8()
+                                    val expected = sampleApple.getJSONObject(appleMode).getString("revision")
+                                    if (org.json.JSONObject(lastMusicRequest).optString("revision") != expected)
+                                        return MockResponse().setResponseCode(409)
+                                    appleMode = "unlinked"
+                                    "unlinked"
+                                }
+                                "music/apple/handoff" -> {
+                                    lastMusicRequest = request.body.readUtf8()
+                                    "handoff" // deliberately different origin, the browser must not open
+                                }
+                                else -> return MockResponse().setResponseCode(403)
+                            }
+                            return ok(sampleApple.getJSONObject(key).toString())
+                        }
+                        if (path == "music/access" && (listenOnly || member)) {
+                            val key = if (listenOnly) "listen_only" else "no_access"
+                            return ok(sampleLibrary.getJSONObject(key).toString())
+                        }
+                        if (path.startsWith("mobile/operations/") && path.endsWith(receiptKey) && receiptKey.isNotEmpty()) {
+                            musicChecks.incrementAndGet()
+                            return ok("""{"key":"$receiptKey","action":"music_decide","state":"applied","resource_id":2}""")
+                        }
+                        val action = com.eggleader.home.model.MusicLibraryRoutes.action(path, request.method.orEmpty())
+                        if (action != null) {
+                            musicCommands.incrementAndGet()
+                            lastMusicRequest = request.body.readUtf8()
+                            val key = request.getHeader("Idempotency-Key") ?: return MockResponse().setResponseCode(400)
+                            receiptKey = java.util.UUID.fromString(key).toString()
+                            if (loseMusicReply) return MockResponse().setResponseCode(504)
+                            if (denyMusicChoices) return MockResponse().setResponseCode(409)
+                            val id = path.split('/').firstNotNullOfOrNull { it.toLongOrNull() } ?: 1L
+                            return ok("""{"key":"$key","action":"$action","state":"applied","resource_id":$id}""")
+                        }
+                        if (path == "media-file-management/music/write-previews" && request.method == "POST")
+                            return ok(sampleLibrary.getJSONObject("$path/15").toString())
+                        if (path == "media-discovery/music/search") {
+                            val kind = request.requestUrl?.queryParameter("entity_kind")
+                            if (kind != "recording") return ok(sampleLibrary.getJSONObject("search_$kind").toString())
+                        }
+                        if (sampleLibrary.has(path)) return ok(sampleLibrary.getJSONObject(path).toString())
+                    }
                     return when (path) {
                         "media-discovery/browse" ->
                             if (request.requestUrl?.queryParameter("media_type") == "tv")
@@ -257,6 +329,8 @@ class HomeTest {
                         }
                         "users/me" ->
                             if (disabledProfile) MockResponse().setResponseCode(503)
+                            else if (listenOnly)
+                                ok("""{"id":43,"nickname":"阿夏","groups":[{"permissions":["MEDIA_LIBRARY_READ"]}]}""")
                             else if (member)
                                 ok(
                                     """{"id":2,"nickname":"小雨","groups":[{"permissions":["MEDIA_DISCOVERY_READ"]}]}"""
@@ -511,10 +585,11 @@ class HomeTest {
         fields[0].performTextReplacement(server.url("/").toString())
         fields[1].performTextInput("demo")
         fields[2].performTextInput("demo-password")
-        tap("登录")
+        // On small screens the software keyboard can cover the submit button.
+        scrollTap("登录")
         waitFor("确认是你本人")
         fields[0].performTextInput("123456")
-        tap("验证并登录")
+        scrollTap("验证并登录")
         waitFor("2 项待处理")
         assertEquals(1, refreshes.get())
     }
@@ -813,6 +888,184 @@ class HomeTest {
         }
         home.enable(home.sessions.current!!, false)
         ui.waitUntil(3000) { manager.activeNotifications.none { it.id == 6 } }
+    }
+
+    private fun startMusicLibrary() {
+        sound = true
+        library = true
+        signIn()
+        tapTab("音乐")
+        waitFor("发现音乐")
+    }
+
+    @Test
+    fun musicRestrictedListenerCanBrowseButCannotManage() {
+        listenOnly = true
+        startMusicLibrary()
+        waitFor("家庭乐库")
+        ui.onNodeWithText("歌单").assertDoesNotExist()
+        ui.onNodeWithText("离线").assertDoesNotExist()
+        tap("我的订阅")
+        waitFor("没有音乐发现与订阅读取权限")
+        tap("目录与整理")
+        waitFor("没有目录管理权限")
+        tap("我的音乐")
+        tap("家庭乐库")
+        waitFor("我的专辑")
+        assertEquals(0, musicCommands.get())
+    }
+
+    @Test
+    fun musicDiscoveryGrantDoesNotGrantPlayback() {
+        member = true
+        startMusicLibrary()
+        waitFor("尚未授权播放")
+        tap("发现音乐")
+        waitFor("专辑作品")
+        tap("Apple Music")
+        waitFor("Apple Music 尚未接入")
+        assertEquals(0, musicCommands.get())
+    }
+
+    @Test
+    fun musicAppleSelectionAndForegroundRefresh() {
+        apple = true
+        startMusicLibrary()
+        tap("Apple Music")
+        waitFor("已关联 Apple Music")
+        waitFor("海风来信")
+        ui.onAllNodes(isToggleable()).onFirst().performScrollTo().performClick()
+        scrollTap("预览加入 Apple Music · 1")
+        ui.waitUntil(12000) { lastMusicRequest.contains("preview") }
+        val payload = org.json.JSONObject(lastMusicRequest)
+        assertEquals("apple", payload.getJSONObject("selection").getString("direction"))
+        assertEquals(1, payload.getJSONObject("selection").getJSONArray("rows").length())
+        assertFalse(lastMusicRequest.contains("海风来信"))
+        scrollTap("仅歌单")
+        waitFor("春末来信")
+        scrollTap("待核对")
+        waitFor("同名、时长或发行版本需要核对")
+        appleMode = "partial"
+        ui.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
+        ui.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
+        waitFor("在浏览器中核对")
+        appleMode = "reauth"
+        scrollTap("刷新结果")
+        waitFor("需要重新授权")
+        ui.onNodeWithText("周末慢跑").assertDoesNotExist()
+        assertEquals(0, musicCommands.get())
+    }
+
+    @Test
+    fun musicAppleUnlinkedReadOnlyAndDisconnect() {
+        apple = true
+        appleMode = "unlinked"
+        startMusicLibrary()
+        tap("Apple Music")
+        waitFor("连接我的 Apple Music")
+        ui.onNodeWithText("解除关联").assertDoesNotExist()
+        appleMode = "readonly"
+        scrollTap("刷新结果")
+        waitFor("歌单只读")
+        waitFor("海风来信")
+        ui.onNodeWithText("预览加入 Apple Music · 0").assertDoesNotExist()
+        scrollTap("按专辑分组")
+        waitFor("按歌曲查看")
+        appleMode = "partial"
+        scrollTap("刷新结果")
+        waitFor("在浏览器中核对")
+        waitFor("等待核验")
+        scrollTap("解除关联")
+        waitFor("解除 Apple Music 关联？")
+        tap("确认")
+        waitFor("连接我的 Apple Music")
+        ui.onNodeWithText("在浏览器中核对").assertDoesNotExist()
+        ui.onNodeWithText("海风来信").assertDoesNotExist()
+        assertEquals("unlinked", appleMode)
+        assertEquals(setOf("revision"), org.json.JSONObject(lastMusicRequest).keys().asSequence().toSet())
+        assertEquals(0, musicCommands.get())
+    }
+
+    @Test
+    fun discoverMusicPreviewAndSubscribe() {
+        startMusicLibrary()
+        tap("发现音乐")
+        tap("单曲")
+        ui.onAllNodes(hasSetTextAction()).onFirst().performTextReplacement("coast")
+        tap("搜索")
+        scrollTap("海风来信")
+        scrollTap("订阅并补入家庭曲库")
+        scrollTap("预览缺口")
+        waitFor("新缺 1")
+        assertEquals(0, musicCommands.get())
+        scrollTap("确认订阅")
+        waitFor("待我确认")
+        assertEquals(1, musicCommands.get())
+        val request = org.json.JSONObject(lastMusicRequest)
+        assertEquals("recording", request.getJSONObject("identity").getString("entity_kind"))
+        assertEquals(7L, request.getLong("profile_id"))
+        assertEquals(3, request.getInt("profile_revision"))
+        assertFalse(request.has("site_id"))
+    }
+
+    @Test
+    fun musicReviewSurvivesRecreationAndLostResponse() {
+        loseMusicReply = true
+        startMusicLibrary()
+        tap("我的订阅")
+        waitFor("待我确认")
+        scrollTap("处理详情")
+        waitFor("本次入库范围")
+        waitFor("站点检索")
+        scrollTap("文件清单 · 3")
+        waitFor("01 - 散场以后.flac")
+        waitFor("目标分轨")
+        waitFor("跳过")
+        scrollTap("选择此版本")
+        scrollTap("确认选择")
+        tap("确认")
+        waitFor("核对状态")
+        assertEquals(1, musicCommands.get())
+        val decision = org.json.JSONObject(lastMusicRequest)
+        assertEquals(20L, decision.getLong("candidate_id"))
+        assertEquals(64, decision.getString("fingerprint").length)
+        assertEquals(2L, decision.getLong("expected_revision"))
+        ui.activityRule.scenario.recreate()
+        ui.waitForIdle()
+        if (musicChecks.get() == 0) tap("核对状态")
+        ui.waitUntil(10000) { musicChecks.get() > 0 }
+        ui.waitForIdle()
+        assertEquals(1, musicCommands.get())
+    }
+
+    @Test
+    fun musicReviewConflictClearsSelectionAndDoesNotResend() {
+        denyMusicChoices = true
+        startMusicLibrary()
+        tap("我的订阅")
+        scrollTap("处理详情")
+        scrollTap("选择此版本")
+        scrollTap("确认选择")
+        tap("确认")
+        ui.waitUntil(10000) { musicCommands.get() == 1 }
+        ui.waitUntil(10000) { ui.onAllNodesWithText("已选此版本").fetchSemanticsNodes().isEmpty() }
+        ui.onNodeWithText("确认选择").assertIsNotEnabled()
+        assertEquals(1, musicCommands.get())
+    }
+
+    @Test
+    fun musicDirectoryNeedsExplicitPreviewConfirmation() {
+        startMusicLibrary()
+        scrollTap("目录与整理")
+        scrollTap("浏览文件")
+        scrollTap("选择")
+        scrollTap("预演补资料 · 1 首")
+        waitFor("确认写入 1 个文件")
+        assertEquals(0, musicCommands.get())
+        scrollTap("确认写入 1 个文件")
+        tap("确认")
+        ui.waitUntil(10000) { musicCommands.get() == 1 }
+        assertEquals("b".repeat(64), org.json.JSONObject(lastMusicRequest).getString("preview_digest"))
     }
 
     @Test

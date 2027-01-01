@@ -144,6 +144,8 @@ data class Shelf(
     val id: String = "",
     val title: String = "",
     val kind: String = "",
+    val editionId: String = "",
+    val editionName: String = "",
 )
 
 class Studio(
@@ -153,6 +155,19 @@ class Studio(
     val notice: (String) -> Unit,
 ) {
     var tab by mutableStateOf("推荐")
+    var section by mutableStateOf("我的音乐")
+    var searchMode by mutableStateOf("artist")
+    var searchText by mutableStateOf("")
+    var lastSearch by mutableStateOf("")
+    var searchPage by mutableIntStateOf(0)
+    // Keep only transient filters/opaque ids, scoped to this account's Studio.
+    internal val appleView = AppleFilters()
+    var subscriptionsPage by mutableIntStateOf(0)
+    var reviewsPage by mutableIntStateOf(0)
+    var libraryAccess by mutableStateOf<JSONObject?>(null)
+    val enhanced get() = api.supports(MusicLibraryRoutes.capabilities)
+    val personal get() = api.can("SERVER_READ")
+    var syncPending: suspend () -> Unit = {}
     val pages = mutableStateListOf<Shelf>()
     val top
         get() = pages.lastOrNull()

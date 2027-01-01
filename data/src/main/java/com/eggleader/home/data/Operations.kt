@@ -21,10 +21,11 @@ class Operations(
     // Metadata for recovery must not change the lock of an older pending operation.
     private fun key(p: Pending): String {
         val suffix = if (p.type in receiptOnly) "" else p.hash
-        return "$owner/${p.type}/${p.id}/$suffix"
+        val lockType = if (p.type == "music_retry") "music_decide" else p.type
+        return "$owner/$lockType/${p.id}/$suffix"
     }
 
-    private val receiptOnly = setOf("subscription", "candidate", "download", "owned_download")
+    private val receiptOnly = setOf("subscription", "candidate", "download", "owned_download", "music_change", "music_decide", "music_retry", "music_scan", "music_confirm")
 
     suspend fun <T> perform(p: Pending, write: suspend () -> T): Change<T> {
         if (!lock.tryLock()) return Change.Rejected("上一项操作尚未完成")
@@ -73,9 +74,9 @@ class Operations(
                 } catch (e: Exception) {
                     // A missing business record and a missing command receipt have different meanings.
                     when {
-                        pending.type !in receiptOnly && e is Fault && e.status in setOf(404, 410) ->
+                        pending.type !in receiptOnly && pending.type != "music_subscribe" && e is Fault && e.status in setOf(404, 410) ->
                             "资源已不存在或不可见，未重发操作"
-                        pending.type !in receiptOnly && e is Fault && e.status == 403 ->
+                        pending.type !in receiptOnly && pending.type != "music_subscribe" && e is Fault && e.status == 403 ->
                             "当前权限无法查看该资源，未重发操作"
                         else -> {
                             if (issue == null) issue = e

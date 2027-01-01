@@ -244,7 +244,7 @@ internal fun MusicDialogs(st: Studio) {
             text = {
                 Group {
                     Detail(s.subtitle())
-                    if (!s.offline)
+                    if (st.personal && !s.offline)
                         Remote(st.api, "mobile/music/tracks/${s.key()}", st.refresh) { r ->
                             val favorite = r.optBoolean("favorite")
                             if (s.version.isNotEmpty() && r.text("version") != s.version)
@@ -276,7 +276,7 @@ internal fun MusicDialogs(st: Studio) {
                     }) {
                         Text("追加到队列")
                     }
-                    if (!s.offline) {
+                    if (st.personal && !s.offline) {
                         TextButton({
                             st.menu = null
                             st.addTo = listOf(s)

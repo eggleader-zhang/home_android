@@ -142,7 +142,9 @@ class Workspace(val app: HomeApp, val repo: Repository, parent: CoroutineScope) 
             { navigate(Screen(Page.Library, id = it)) },
             { navigate(Screen(Page.Runs, id = it)) },
         )
-    val studio = com.eggleader.home.music.Studio(repo, app.player, scope) { feedback.value = it }
+    val studio = com.eggleader.home.music.Studio(repo, app.player, scope) { feedback.value = it }.also {
+        it.syncPending = { pending.value = repo.pending() }
+    }
     val insights =
         com.eggleader.home.insights.Insights(
             repo,

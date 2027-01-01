@@ -324,6 +324,7 @@ fun <T> HomeSectionTabs(
     label: (T) -> String,
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
+    itemHorizontalPadding: Dp = 12.dp,
 ) {
     val tokens = LocalHomeTokens.current
     val containerShape = RoundedCornerShape(tokens.controlRadius)
@@ -350,7 +351,7 @@ fun <T> HomeSectionTabs(
                         else Modifier
                     )
                     .clickable { onSelect(item) }
-                    .padding(horizontal = 12.dp, vertical = 7.dp)
+                    .padding(horizontal = itemHorizontalPadding, vertical = 7.dp)
             Text(
                 label(item),
                 Modifier.then(itemModifier),

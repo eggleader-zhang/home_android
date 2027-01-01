@@ -62,6 +62,50 @@ class TransportTest {
         }
 
     @Test
+    fun exactMusicRoutesAndReceiptIdentity() = runBlocking {
+        val features = api.features
+        val key = java.util.UUID.randomUUID().toString()
+        val scene = "music/reviews/4/resolve"
+        for (path in listOf(
+            "music/servers-extra", "music/servers/1/tracks/8/playback/extra",
+            "music/servers/2/items/0/children", "music/servers/1/tracks/5/stream",
+            scene, "music/reviews/0", "music/subscriptions/04", "music/profiles",
+            "media-discovery/music/search/extra", "media-file-management/music/files/../runs",
+        )) {
+            assertTrue(runCatching { features.read(path) }.exceptionOrNull() is IllegalArgumentException)
+        }
+        assertTrue(runCatching {
+            features.command(key, "music/subscriptions/1", JSONObject(), "POST")
+        }.exceptionOrNull() is IllegalArgumentException)
+        assertTrue(runCatching {
+            features.write("music/subscriptions/preview", JSONObject(), "PUT")
+        }.exceptionOrNull() is IllegalArgumentException)
+        assertEquals(0, server.requestCount)
+        ok("""{"items":[]}""")
+        features.read("music/servers/1/tracks/8/playback")
+        assertEquals("/api/v1/music/servers/1/tracks/8/playback", request().path)
+        ok("""{"items":[]}""")
+        features.read("music/subscriptions?page=1&limit=30")
+        assertEquals("/api/v1/music/subscriptions?page=1&limit=30", request().path)
+        val decision = JSONObject("""{"action":"reject","expected_revision":2}""")
+        ok("""{"key":"$key","action":"music_decide","resource_id":4,"state":"applied"}""")
+        features.command(key, scene, decision, "POST")
+        val posted = request()
+        assertEquals(key, posted.getHeader("Idempotency-Key"))
+        assertEquals("/api/v1/$scene", posted.path)
+        assertEquals(2, JSONObject(posted.body.readUtf8()).getInt("expected_revision"))
+        ok("""{"key":"$key","action":"music_decide","resource_id":5,"state":"applied"}""")
+        assertTrue(runCatching { features.command(key, scene, decision, "POST") }.exceptionOrNull() is java.io.IOException)
+        request()
+        val pending = Pending("music_decide", 4, goal = true, requestKey = key)
+        ok("""{"key":"$key","action":"music_decide","resource_id":4,"state":"applied"}""")
+        assertEquals("applied", api.sync.musicReceipt(pending))
+        val check = request()
+        assertEquals("GET", check.method)
+        assertEquals("/api/v1/mobile/operations/$key", check.path)
+    }
+
+    @Test
     fun workflowPagesAndExactTorrentLookupAreBackwardsCompatible() = runBlocking {
         val rows = (1..30).joinToString(",") { """{"id":$it,"title":"item"}""" }
         ok("""{"items":[$rows],"more":false}""")

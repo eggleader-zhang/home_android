@@ -27,6 +27,22 @@
 
 **提醒**　用户主动开启，申请系统通知权限。WorkManager 每 15 分钟请求一次可延迟同步，实际时间由系统决定。服务端配置允许的推送源后可选分发器。推送仅触发读取，收件箱列表从新到旧，增量同步从旧到新。锁屏隐藏详情。
 
+## 本地音乐库
+
+- 服务器在 `mobile/capabilities` 提供 `music_subscriptions=1` 后，原「音乐」入口增加「我的音乐」「发现音乐」「我的订阅」「Apple Music」「目录与整理」五个分区。缺少该能力时继续原音乐流程。Apple Music 另需 `music_apple=1` 与当前成员的 `music/access.apple` 授权。
+- `music/access` 返回当前成员可用的执行方案与收听范围。受限账号只播放指定 Plex 音乐库。原有个人歌单、离线、车机和播放器按原权限工作。歌曲的服务器入库和设备离线保存是两个操作。
+- 在发现中按音乐人、专辑作品、发行版或单曲检索 MusicBrainz。先预览缺口，再订阅到选定方案。服务端独立检索及处理，手机不持有站点凭据。待确认项在「我的订阅」顶部单列，详情可查站点、文件、整包与分轨范围，处理冲突或重试。目录支持按权限扫描、查看进度和预演、确认写入。路径与执行方案在 Web 管理。
+- 前台自动刷新活动项。写入前记录 UUID，请求中断或进程重建只核查原回执。处理项或订阅变化时清除旧选择并重新读取。离线最多展示最近七天内的第一页只读摘要，按服务、成员及登录代次隔离，不落盘候选清单和操作按钮。
+- 模型和路径见 [MusicLibrary.kt](core/model/src/main/java/com/eggleader/home/model/MusicLibrary.kt)，交互见 [音乐模块](feature/music/src/main/java/com/eggleader/home/music)。共享测试数据在 [androidTest/assets](app/src/androidTest/assets/music-subscriptions-v1.json)。测试覆盖发现、预览、待确认、版本冲突、响应丢失和整理确认，测试资产不进入 Release。
+
+### Apple Music
+
+[对比工作区](feature/music/src/main/java/com/eggleader/home/music/AppleMusic.kt) 从本站读取成员的关联状态、有效差异和核验结果。按歌曲或专辑查看，支持忽略、恢复、核对同一版本、查看已有订阅和解除关联。变更对比后清除旧勾选，最多选择 20 首。
+
+授权、重新对比、预览所选歌曲和核验写入都交给当前登录站点的 HTTPS 系统浏览器。原生端只拼接固定路径与一次性交接码。站点不一致、票据格式不符或已离开页面时不会打开浏览器。返回前台重新拉取服务端状态。客户端不接收 Apple 用户令牌，不发送 Apple 写入，不缓存私人清单。需要配套的网页授权工作区和后端 097 迁移。
+
+[测试数据](app/src/androidTest/assets/music-apple-v1.json) 限定在 androidTest。模拟器运行 `HomeTest.musicAppleSelectionAndForegroundRefresh` 和 `HomeTest.musicAppleUnlinkedReadOnlyAndDisconnect`。覆盖错误站点拦截、单曲勾选、前台刷新、只读歌单、等待核验和解除关联。
+
 ## 工程与验证
 
 | 模块 | 职责 |

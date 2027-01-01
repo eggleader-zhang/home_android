@@ -6,6 +6,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Test
+import org.json.JSONObject
 
 private class Memory : Cache {
     val rows = mutableMapOf<String, PendingAction>()
@@ -35,9 +36,38 @@ private class Memory : Cache {
 }
 
 class OperationsTest {
+    @Test
+    fun offlineMusicSummaryOnlyKeepsDisplayFields() {
+        val page = JSONObject("""{"items":[{"stage":"waiting","title":"新作","allowed_actions":["retry"],"runs":[{"id":3}],"options":{"history":true}}],"total":1}""")
+        val summary = JSONObject(musicSummary(page))
+        assertEquals(1, summary.getInt("total"))
+        val item = summary.getJSONArray("items").getJSONObject(0)
+        assertEquals(setOf("title", "stage"), item.keys().asSequence().toSet())
+        assertTrue(page.getJSONArray("items").getJSONObject(0).has("runs"))
+    }
+
     private val memory = Memory()
     private val ops = Operations("one", memory) {}
     private val action = Pending("tracking", 42, goal = false)
+
+    @Test
+    fun pendingMusicDecisionBlocksRetryAndUnverifiedReceiptsAcrossRecreation() = runTest {
+        val decide = Pending("music_decide", 31, goal = true)
+        assertTrue(ops.perform(decide) { throw IOException() } is Change.Uncertain)
+        val retry = Pending("music_retry", 31, goal = true)
+        val restored = Operations("one", memory) {}
+        assertTrue(restored.perform(retry) { fail("不得重复下发") } is Change.Uncertain)
+        assertEquals(decide, restored.pending())
+        assertNull(Operations("another", memory) {}.pending())
+        assertTrue(runCatching { restored.resolve { throw Fault(404, "无回执") } }.isFailure)
+        assertEquals(decide, restored.pending())
+        assertEquals("verified", restored.resolve { "verified" })
+        assertNull(restored.pending())
+        val subscribe = Pending("music_subscribe", 7, "release", true)
+        ops.perform(subscribe) { throw IOException() }
+        assertTrue(runCatching { restored.resolve { throw Fault(403, "访问失效") } }.isFailure)
+        assertEquals(subscribe, restored.pending())
+    }
 
     @Test
     fun timeoutAndRestartOnlyReconcileByReading() = runTest {

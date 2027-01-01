@@ -23,7 +23,6 @@ internal constructor(
             "mobile/calendar",
             "mobile/playback/",
             "mobile/music/",
-            "music/servers",
             "mobile/ai/",
             "mobile/reports",
             "mobile/report-settings",
@@ -153,7 +152,8 @@ internal constructor(
         val containerPath = containerReadPatterns.any { it.matches(base) }
         val strictBase = base.matches(Regex("[a-zA-Z0-9_/-]+"))
         val allowed =
-            containerPath ||
+            if (MusicLibraryRoutes.owns(base)) MusicLibraryRoutes.mayRead(base)
+            else containerPath ||
                 (strictBase &&
                     (base in exactReadRoots ||
                         readRoots.any { root ->
@@ -170,7 +170,8 @@ internal constructor(
 
     suspend fun write(path: String, body: JSONObject, verb: String): JSONObject {
         val postOnly =
-            postMutations.matches(path) ||
+            path in MusicLibraryRoutes.applePosts ||
+                MusicLibraryRoutes.preview(path) || postMutations.matches(path) ||
                 phase5PostMutations.matches(path) ||
                 accountPostMutations.matches(path)
         val putOnly = phase5PutMutations.matches(path) || accountPutMutations.matches(path)
@@ -198,6 +199,26 @@ internal constructor(
     }
 
     suspend fun command(key: String, path: String, body: JSONObject, verb: String): JSONObject {
+        val action = MusicLibraryRoutes.action(path, verb)
+        if (action != null) {
+            require(java.util.UUID.fromString(key).toString() == key)
+            val result = transport.mutate(path, authorize(), verb, body, mapOf("Idempotency-Key" to key)) as? JSONObject
+                ?: throw IOException("回执格式无效")
+            val record = result.optLong("resource_id")
+            val expected = when (action) {
+                "music_subscribe" -> if (result.optString("state") == "applied") record else body.getLong("profile_id")
+                "music_scan" -> body.getLong("directory_id")
+                "music_change" -> path.substringAfterLast('/').toLong()
+                else -> path.substringBeforeLast('/').substringAfterLast('/').toLong()
+            }
+            if (key != result.optString("key") || action != result.optString("action") || record <= 0 || record != expected)
+                throw IOException("回执与请求不一致")
+            return when (result.optString("state")) {
+                "applied" -> result
+                "failed" -> throw Fault(409, "操作未完成，请刷新核对")
+                else -> throw IOException("等待核对")
+            }
+        }
         require(commands.matches(path) && verb in setOf("POST", "PUT"))
         return SyncApi(transport, authorize).submit(key, path, verb, body)
     }

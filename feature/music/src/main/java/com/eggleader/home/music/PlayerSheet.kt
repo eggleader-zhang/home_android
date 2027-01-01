@@ -222,9 +222,9 @@ internal fun PlayerSheet(st: Studio, state: NowPlaying) {
                                 )
                                 .padding(12.dp)
                         ) {
-                            if (song.offline)
+                            if (song.offline || !st.personal)
                                 Text(
-                                    "离线模式 · " + song.subtitle(),
+                                    (if (song.offline) "离线模式 · " else "") + song.subtitle(),
                                     color = tokens.textPrimary,
                                     style = MaterialTheme.typography.bodyMedium,
                                 )

@@ -116,7 +116,7 @@ class Playback(private val app: HomeApp) : Sound {
                     val source = requireNotNull(account)
                     source.openMusic()
                     if (
-                        first.version.isNotEmpty() &&
+                        source.can("SERVER_READ") && first.version.isNotEmpty() &&
                             source.read("mobile/music/tracks/${first.key()}").text("version") !=
                                 first.version
                     )

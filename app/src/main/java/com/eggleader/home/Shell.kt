@@ -171,11 +171,17 @@ fun Shell(ws: Workspace, mode: String, design: String, logout: () -> Unit) {
                         modifier = Modifier.widthIn(max = maxWidth).fillMaxSize(),
                     )
                 page == Page.Music && ws.repo.supports("music") ->
-                    Box(
+                    Column(
                         Modifier.widthIn(max = maxWidth)
                             .fillMaxSize()
                             .padding(horizontal = 16.dp)
                     ) {
+                        if (pending?.type in MusicLibraryRoutes.actions) {
+                            Panel {
+                                Caption("音乐操作结果待核对，核对期间不会重复提交。")
+                                OutlinedButton(ws::reconcile, enabled = !writing) { Text("核对状态") }
+                            }
+                        }
                         com.eggleader.home.music.MusicScreen(ws.studio)
                     }
                 page == Page.Films ->

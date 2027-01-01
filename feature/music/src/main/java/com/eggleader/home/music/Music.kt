@@ -65,13 +65,20 @@ fun MusicScreen(st: Studio) {
     BackHandler(enabled = st.full || p != null) { st.back() }
     if (st.full) PlayerSheet(st, state)
     MusicDialogs(st)
-    val key = p ?: Shelf(st.tab)
+    if (st.enhanced) RefreshLibraryAccess(st)
+    val section = if (st.enhanced) st.section else "我的音乐"
+    val key = p ?: when {
+        section != "我的音乐" -> Shelf(section)
+        st.personal -> Shelf(st.tab)
+        st.libraryAccess?.optBoolean("listen") == true -> Shelf("曲库")
+        else -> Shelf("未授权音乐库")
+    }
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (p == null) {
             // 音乐中心顶层标题：Cyberpunk 等宽眉标 + Liquid Glass 柔和标题。
             HomePageHeader(
                 eyebrow = "AUDIO / PLEX STUDIO",
-                title = "音乐中心",
+                title = if (st.enhanced) "音乐库" else "音乐中心",
                 modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
                 rightContent = {
                     HomeBadge(
@@ -82,7 +89,17 @@ fun MusicScreen(st: Studio) {
                     )
                 },
             )
-            HomeSectionTabs(
+            if (st.enhanced) {
+                HomeSectionTabs(
+                    items = librarySections,
+                    selected = section,
+                    label = { it },
+                    onSelect = { st.section = it },
+                    itemHorizontalPadding = 5.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            if (section == "我的音乐" && st.personal) HomeSectionTabs(
                 items = listOf("推荐", "曲库", "收藏", "歌单", "最近", "离线"),
                 selected = st.tab,
                 label = { it },
@@ -100,6 +117,7 @@ fun MusicScreen(st: Studio) {
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 when (key.name) {
+                    in libraryScreens -> item { MusicLibraryPage(st, key) }
                     "推荐" -> {
                         item { MusicHero(st) }
                         item { Summary(st, "继续收听", "history?limit=3", "最近") }
@@ -725,8 +743,8 @@ internal fun Songs(st: Studio, rows: List<JSONObject>, group: String, history: B
                 fontWeight = FontWeight.Bold,
             )
         }
-        TextButton({ st.addTo = choices }) { Text("加入歌单") }
-        if (st.api.supports("offline_music"))
+        if (st.personal) TextButton({ st.addTo = choices }) { Text("加入歌单") }
+        if (st.personal && st.api.supports("offline_music"))
             TextButton({ st.offline(choices, group) }) { Text("离线 ${choices.size} 首") }
     }
     for ((i, song) in tracks.withIndex()) {

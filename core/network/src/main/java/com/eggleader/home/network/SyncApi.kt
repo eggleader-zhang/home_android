@@ -88,6 +88,18 @@ internal constructor(
         )
     }
 
+    suspend fun musicReceipt(p: com.eggleader.home.model.Pending): String {
+        val id = p.requestKey
+        require(java.util.UUID.fromString(id).toString() == id)
+        val data = transport.read("mobile/operations/$id", authorize()) as JSONObject
+        val state = data.getString("state")
+        val record = data.getLong("resource_id")
+        if (data.optString("key") != id || data.optString("action") != p.type || record <= 0 ||
+            (record != p.id && !(p.type == "music_subscribe" && state == "applied")))
+            throw java.io.IOException("回执不匹配")
+        return state
+    }
+
     suspend fun receipt(id: String): String {
         require(java.util.UUID.fromString(id).toString() == id)
         return (transport.read("mobile/operations/$id", authorize()) as JSONObject).getString(

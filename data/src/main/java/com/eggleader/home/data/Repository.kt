@@ -11,7 +11,18 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.json.JSONArray
 import org.json.JSONObject
+
+/** The offline list is informational. Never persist candidates, actions or nested library references. */
+internal fun musicSummary(page: JSONObject): String {
+    val fields = arrayOf("id", "title", "artist", "entity_kind", "stage", "state", "message",
+        "next_retry_at", "progress", "confirmed", "track_count")
+    val rows = page.getJSONArray("items")
+    val items = JSONArray()
+    for (index in 0 until minOf(30, rows.length())) items.put(JSONObject(rows.getJSONObject(index), fields))
+    return JSONObject(page, arrayOf("total", "total_pages", "page")).put("items", items).toString()
+}
 
 data class StreamState(
     val items: List<Metric>? = null,
@@ -30,7 +41,7 @@ internal constructor(
     val push: Boolean,
     val generation: String,
     private val db: Cache,
-    layers: Layers,
+    private val layers: Layers,
 ) : Family {
     @Volatile
     override var account = account
@@ -73,14 +84,53 @@ internal constructor(
             route == "media-library/simple" ||
             route.startsWith("media-library/simple/")
 
+    @Volatile private var scopedListener = false
+    val musicPlaybackAllowed: Boolean
+        get() = can("SERVER_READ") || supports(MusicLibraryRoutes.capabilities) && scopedListener
+
+    private suspend fun lastMusicSummary(error: Exception): JSONObject {
+        checkSession()
+        val cached = layers.get(partition, "music_subscriptions", "summary") ?: throw error
+        if (System.currentTimeMillis() - cached.fetched !in 0 until 604800000L) {
+            layers.delete(partition, "music_subscriptions", listOf("summary"))
+            throw error
+        }
+        checkSession()
+        return JSONObject(cached.json).put("offline", true).put("fetched", cached.fetched)
+    }
+
     override suspend fun read(route: String): JSONObject {
         checkSession()
         if (simpleMediaRoute(route) || route == "media-library/sync/status") {
             return api.mediaLibraryRead(route).also { checkSession() }
         }
-        val raw = reads.run("read/$route") { api.features.read(route).toString() }
+        // Keep only the last list summary, scoped by server, member and login generation.
+        val snapshot = route == "music/subscriptions?page=1&limit=30"
+        val raw = try {
+            reads.run("read/$route") { api.features.read(route).toString() }
+        } catch (e: java.io.IOException) {
+            checkSession()
+            if (!snapshot) throw e
+            return lastMusicSummary(e)
+        } catch (e: Fault) {
+            if (snapshot && e.status == 0) return lastMusicSummary(e)
+            if (route == "music/access" && e.status in setOf(401, 403, 404)) scopedListener = false
+            if ((snapshot || route == "music/access") && e.status in setOf(401, 403, 404))
+                layers.delete(partition, "music_subscriptions", listOf("summary"))
+            throw e
+        }
         checkSession()
-        return JSONObject(raw)
+        val result = JSONObject(raw)
+        if (snapshot) {
+            layers.save(listOf(CachedValue(partition, "music_subscriptions", "summary", musicSummary(result), System.currentTimeMillis())))
+            checkSession()
+        }
+        if (route == "music/access") {
+            scopedListener = result.optBoolean("listen")
+            if (!result.optBoolean("enabled") || !result.optBoolean("discover"))
+                layers.delete(partition, "music_subscriptions", listOf("summary"))
+        }
+        return result
     }
 
     override suspend fun write(route: String, body: JSONObject, verb: String): JSONObject {
@@ -98,9 +148,24 @@ internal constructor(
         body: JSONObject,
         verb: String,
     ): Change<JSONObject> {
-        require(type in setOf("subscription", "candidate", "download", "owned_download"))
+        if (type in MusicLibraryRoutes.actions) {
+            require(supports(MusicLibraryRoutes.capabilities) && type == MusicLibraryRoutes.action(route, verb))
+            require(id > 0 && id == when (type) {
+                "music_subscribe" -> {
+                    val target = body.getJSONObject("identity")
+                    MusicIdentity(target.getString("entity_kind"), target.getString("external_id"))
+                    body.getLong("profile_id")
+                }
+                "music_scan" -> body.getLong("directory_id")
+                "music_change" -> route.substringAfterLast('/').toLong()
+                else -> route.substringBeforeLast('/').substringAfterLast('/').toLong()
+            })
+        } else {
+            require(type in setOf("subscription", "candidate", "download", "owned_download") && route.startsWith("mobile/"))
+        }
         // Only non-replayable identity/state hints are retained for expired receipts.
         val hint = when {
+            type == "music_subscribe" -> digest(body.getJSONObject("identity").toString() + "/" + body.optString("release_id"))
             type == "subscription" && verb == "POST" ->
                 body.optString("media_type") + "/" + body.optLong("tmdb_id")
             type == "candidate" && route.endsWith("/scan") -> "scan"
@@ -119,7 +184,8 @@ internal constructor(
     val currentPhase = phases.current
 
     fun maySee(page: Page) =
-        account.maySee(page) &&
+        (account.maySee(page) || (page == Page.Music && supports(MusicLibraryRoutes.capabilities) &&
+            listOf("MEDIA_LIBRARY_READ", "MEDIA_DISCOVERY_READ", "MEDIA_ORGANIZER_READ").any(account::can))) &&
             when (page) {
                 Page.Inbox -> mobile
                 Page.Members -> mobile && account.can("USER_READ")
@@ -190,7 +256,14 @@ internal constructor(
     suspend fun songs(server: Long, lib: Long, query: String, offset: Int) =
         api.songs(server, lib, query, offset)
 
-    suspend fun openMusic() = api.openMusic()
+    suspend fun openMusic() {
+        if (!can("SERVER_READ")) {
+            if (!supports(MusicLibraryRoutes.capabilities) || !read("music/access").optBoolean("listen"))
+                throw Fault(403, "当前账号未授权播放此音乐库")
+        }
+        api.openMusic()
+        checkSession()
+    }
 
     suspend fun playback(song: Song) = api.playback(song)
 
@@ -352,6 +425,13 @@ internal constructor(
                 }
             if (state == "processing") throw Fault(0, "服务端仍在处理，请稍后核对")
             if (state == "failed") return@resolve "操作失败，已停止，请刷新核对"
+        }
+        if (p.type in MusicLibraryRoutes.actions) {
+            return@resolve when (api.sync.musicReceipt(p)) {
+                "applied" -> "音乐操作已核对，请刷新查看结果"
+                "failed" -> "音乐操作未完成，未重新发送"
+                else -> throw Fault(0, "原操作仍待核对，请查看本人订阅或目录进度")
+            }
         }
         if (p.type in setOf("subscription", "candidate", "download", "owned_download")) {
             val result =

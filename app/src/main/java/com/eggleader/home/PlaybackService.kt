@@ -44,7 +44,7 @@ class PlaybackService : MediaLibraryService() {
 
     private fun active(): Boolean {
         val r = repo
-        return if (r != null) app.sessions.current === r && r.can("SERVER_READ")
+        return if (r != null) app.sessions.current === r && r.musicPlaybackAllowed
         else
             cold != null &&
                 app.localMusic.unlockedPartition() == cold &&
@@ -67,7 +67,7 @@ class PlaybackService : MediaLibraryService() {
         return controllerRights(self, controller.isTrusted, auto)
     }
 
-    private fun canBrowse(controller: ControllerInfo) = rights(controller) == 2
+    private fun canBrowse(controller: ControllerInfo) = rights(controller) == 2 && repo?.can("SERVER_READ") != false
 
     private var monitor: Job? = null
 
@@ -212,7 +212,7 @@ class PlaybackService : MediaLibraryService() {
         fun report(done: Boolean) {
             val r = repo ?: return
             val song = current ?: return
-            if (!r.supports("music") || song.offline || !done && played < 30000) return
+            if (!r.can("SERVER_READ") || !r.supports("music") || song.offline || !done && played < 30000) return
             val body =
                 song
                     .ref()
@@ -315,7 +315,7 @@ class PlaybackService : MediaLibraryService() {
         val r = repo
         if (id == "home")
             return buildList {
-                    if (r != null && r.supports("music")) {
+                    if (r != null && r.can("SERVER_READ") && r.supports("music")) {
                         add(folder("recent", "最近收听"))
                         add(folder("favorites", "收藏"))
                         add(folder("mix", "歌单"))
@@ -331,7 +331,7 @@ class PlaybackService : MediaLibraryService() {
                 .drop(offset)
                 .take(size)
                 .map { published(it.song) }
-        if (r == null || !r.supports("music")) return emptyList()
+        if (r == null || !r.can("SERVER_READ") || !r.supports("music")) return emptyList()
         val suffix = "?offset=$offset&limit=${minOf(size,100)}"
         if (id == "mix")
             return r.read("mobile/music/playlists$suffix").rows().map {
@@ -487,7 +487,7 @@ class PlaybackService : MediaLibraryService() {
                 if (songs.any { !it.offline }) requireNotNull(repo).openMusic()
                 songs.map { song ->
                     if (song.offline) app.localMusic.authorized(song.version)
-                    else if (song.version.isNotEmpty())
+                    else if (repo?.can("SERVER_READ") == true && song.version.isNotEmpty())
                         require(
                             requireNotNull(repo)
                                 .read("mobile/music/tracks/${song.key()}")
